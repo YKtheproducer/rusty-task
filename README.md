@@ -1,5 +1,7 @@
 # Rusty Task — TinyTask 1.77 uyumlu Rust portu
 
+**[English](README.en.md) | [Türkçe](README.md)**
+
 **TinyTask 1.77 ile birebir uyumlu, Rust ile sıfırdan yazılmış klavye/fare makro
 kaydedici ve oynatıcı.** Tek statik `.exe` (371 KB, hiçbir çalışma zamanı
 bağımlılığı yok), konsol penceresi yok, kurulum gerektirmez. Orijinalin `.rec`

@@ -1,5 +1,7 @@
 # TinyTask 1.77 — Tersine Mühendislik Defteri (Rusty Task portu için)
 
+**[English](PARITY.en.md) | [Türkçe](PARITY.md)**
+
 > Durum: 1. Adım (Keşif/Analiz) **tamamlandı**. Patika tersine mühendislikten geçirildi
 > (yerel Ghidra 12.1.4 + REA araçları; REA'nın uzak sağlayıcıları kurulu olmadığı için
 > derin analiz yerel Ghidra ile yapıldı, REA PE araçları import/resource kanıtı verdi).
