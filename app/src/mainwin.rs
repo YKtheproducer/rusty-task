@@ -119,7 +119,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_COMMAND => {
                 let id = wp & 0xFFFF;
-                with_app(hwnd, |app| app.on_command(id));
+                with_app(hwnd, |app| app.dispatch_command(id));
                 0
             }
             WM_CLOSE => {

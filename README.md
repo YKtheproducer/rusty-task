@@ -52,6 +52,7 @@ gömülü).
 - Varsayılan kısayollar: **Ctrl+Shift+Alt+R** kayıt başlat/durdur,
   **Ctrl+Shift+Alt+P** oynatma başlat/durdur (INI ile değiştirilebilir).
 - Oynatmayı **PAUSE** veya **ScrollLock** durdurur.
+- Araç çubuğu kaybolursa **Ctrl+Shift+Alt+S** geri getirir.
 - Ayarlar `target\release\rusty-task.ini` içinde (`[RustyTask]` bölümü,
   orijinal anahtarlar + `playback_loops`, `continuous_playback`, `sample_ms`).
 

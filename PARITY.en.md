@@ -250,6 +250,14 @@ All settings are written on close. INI read/write goes through the Win32
    now drawn with GDI primitives (Ellipse/Polygon/FillRect) plus labels.
 8. **Hint strip overlapped the buttons**: the strip is now a separate bar below
    the toolbar.
+9. **Menu + modal dialogs**: the context menu (TrackPopupMenu) is itself a modal
+   loop; opening the number prompt/about box from a command delivered inside it
+   corrupted the menu (items and buttons vanished). Menu commands are now
+   deferred until the menu loop has finished (menu_open + pending_menu_cmd)
+   and the toolbar is force-repainted after any modal dialog.
+10. **Show hotkey**: Ctrl+Shift+Alt+S raises the toolbar when hidden, minimized
+    or off-screen (a fullscreen game covers even topmost windows).
+
 
 ## 11.3 Verified defects in the original software (fixed in the port)
 

@@ -83,6 +83,12 @@ pub struct App {
     deactivated_at: Option<Instant>,
     last_watchdog_at: Instant,
     last_topmost_at: Instant,
+    /// True while TrackPopupMenu runs: a menu command is deferred until the
+    /// menu's modal loop has finished (opening a nested modal dialog from
+    /// inside it corrupts the menu).
+    menu_open: bool,
+    pending_menu_cmd: Option<usize>,
+    prev_show: bool,
 }
 
 impl App {
@@ -127,6 +133,9 @@ impl App {
             deactivated_at: None,
             last_watchdog_at: Instant::now(),
             last_topmost_at: Instant::now(),
+            menu_open: false,
+            pending_menu_cmd: None,
+            prev_show: false,
         }
     }
 
@@ -321,7 +330,7 @@ impl App {
                     ShellExecuteW(self.hwnd, op, url.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
                 }
             }
-            CMD_ABOUT => dialogs::about(self.hwnd, &about_text(), self.topmost()),
+            CMD_ABOUT => { dialogs::about(self.hwnd, &about_text(), self.topmost()); self.repaint_after_modal(); }
             CMD_TOPMOST => {
                 self.settings.topmost = !self.settings.topmost;
                 apply_topmost(self.hwnd, self.settings.topmost);
@@ -366,6 +375,15 @@ impl App {
         self.invalidate();
     }
 
+    fn repaint_after_modal(&mut self) {
+        // the UI thread was frozen while a modal dialog ran: make sure the
+        // toolbar is fully repainted once we are back
+        self.invalidate();
+        unsafe {
+            UpdateWindow(self.hwnd);
+        }
+    }
+
     fn ask_loops(&mut self) {
         let v = dialogs::prompt_number(
             self.hwnd,
@@ -378,6 +396,7 @@ impl App {
             self.settings.playback_loops = clamped;
             self.settings.continuous_playback = false;
         }
+        self.repaint_after_modal();
     }
 
     fn ask_custom_speed(&mut self) {
@@ -392,6 +411,7 @@ impl App {
             self.settings.speed_custom = clamped;
             self.settings.speed = Speed::from_internal(clamped);
         }
+        self.repaint_after_modal();
     }
 
     pub fn toggle_record(&mut self) {
@@ -466,6 +486,16 @@ impl App {
             self.toggle_play();
         }
         self.prev_play = play_combo;
+
+        // Ctrl+Shift+Alt+S — bring the toolbar back (a fullscreen game covers
+        // every window; this forces it visible again)
+        let show_combo =
+            async_key_down(0x11) && async_key_down(0x10) && async_key_down(0x12) && async_key_down(0x53);
+        if show_combo && !self.prev_show {
+            crate::diag::log("show hotkey: raising the toolbar");
+            self.show_toolbar();
+        }
+        self.prev_show = show_combo;
 
         while let Ok(msg) = self.rec_rx.try_recv() {
             match msg {
@@ -579,10 +609,72 @@ impl App {
         let mut pt = POINT { x: 0, y: 0 };
         get_cursor(&mut pt);
         let menu = build_context_menu(self);
+        self.menu_open = true;
+        self.pending_menu_cmd = None;
         unsafe {
             TrackPopupMenu(menu, TPM_LEFTALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
             DestroyMenu(menu);
         }
+        // TrackPopupMenu's modal loop is over: safe to run modal commands now
+        self.menu_open = false;
+        if let Some(id) = self.pending_menu_cmd.take() {
+            crate::diag::log(&format!("menu: running deferred command {:#x}", id));
+            self.on_command(id);
+        }
+        // the menu may leave the toolbar unpainted: force a repaint
+        self.invalidate();
+    }
+
+    /// Route a command: while the context menu is tracking, remember it and run
+    /// it after the menu closes (opening dialogs inside the menu's modal loop
+    /// breaks the menu).
+    pub fn dispatch_command(&mut self, id: usize) {
+        if self.menu_open {
+            self.pending_menu_cmd = Some(id);
+            return;
+        }
+        self.on_command(id);
+    }
+
+    /// Force the toolbar visible again (hidden, minimized or buried).
+    pub fn show_toolbar(&mut self) {
+        self.user_minimized = false;
+        unsafe {
+            let iconic = IsIconic(self.hwnd) != 0;
+            if iconic || unsafe { IsWindowVisible(self.hwnd) } == 0 {
+                ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            // re-assert topmost and keep it on the virtual screen
+            let (cw, ch) = self.toolbar.window_size();
+            let (style, ex_style) = (
+                GetWindowLongW(self.hwnd, GWL_STYLE) as DWORD,
+                GetWindowLongW(self.hwnd, GWL_EXSTYLE) as DWORD,
+            );
+            let mut want = RECT { left: 0, top: 0, right: cw, bottom: ch };
+            AdjustWindowRectEx(&mut want, style, FALSE, ex_style);
+            let w = want.right - want.left;
+            let h = want.bottom - want.top;
+            let mut wr = RECT::default();
+            GetWindowRect(self.hwnd, &mut wr);
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            let on_screen = wr.left >= vx + 8
+                && wr.top >= vy + 8
+                && wr.right <= vx + vw - 8
+                && wr.bottom <= vy + vh - 8;
+            if !on_screen {
+                let sw = GetSystemMetrics(SM_CXSCREEN);
+                let sh = GetSystemMetrics(SM_CYSCREEN);
+                MoveWindow(self.hwnd, sw / 2 - w / 2, sh / 2 - h / 2, w, h, TRUE);
+            }
+            apply_topmost(self.hwnd, true);
+            ShowWindow(self.hwnd, SW_SHOWNA);
+        }
+        self.settings.topmost = true;
+        self.invalidate();
+        self.set_hint("Toolbar restored");
     }
 
     /// Keep the toolbar alive through fullscreen apps and display switches:

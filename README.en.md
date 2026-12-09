@@ -54,6 +54,7 @@ manifest so the file dialogs render correctly).
 - Default hotkeys: **Ctrl+Shift+Alt+R** start/stop recording,
   **Ctrl+Shift+Alt+P** start/stop playback (configurable in the INI).
 - **PAUSE** or **ScrollLock** stops a playback.
+- If the toolbar ever disappears, **Ctrl+Shift+Alt+S** brings it back.
 - Settings live in `target\release\rusty-task.ini` (`[RustyTask]` section,
   the original's keys plus `playback_loops`, `continuous_playback`, `sample_ms`).
 

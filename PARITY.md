@@ -239,6 +239,13 @@ Kapatırken tüm ayarlar yazılır. `bash` yok; INI okuma/yazma Win32 `GetPrivat
    yeniden çizildi.
 8. **İpucu şeridi butonların üzerine biniyordu**: şerit artık araç çubuğunun
    ALTINDA ayrı bir şeritte.
+9. **Menü + modal diyalog**: bağlam menüsünün (TrackPopupMenu) modal döngüsü
+   içinden sayı istemi/hakkında gibi modal pencereler açılıyordu; menü bozuluyor,
+   düğmeler/öğeler kayboluyordu. Menü komutları artık menü kapanınca çalıştırılıyor
+   (menu_open + pending_menu_cmd), modal sonrası araç çubuğu yeniden çiziliyor.
+10. **Show hotkey**: Ctrl+Shift+Alt+S araç çubuğunu gizlenmiş/minimize/ekran dışı
+    durumlarından geri getirir (tam ekran oyunlar topmost pencereleri de bastığı için).
+
 
 ## 11.3 Orijinal yazılımdaki doğrulanmış kusurlar (portta düzeltildi)
 
