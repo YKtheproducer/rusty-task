@@ -46,6 +46,8 @@ pub const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
 
 pub const SW_HIDE: c_int = 0;
 pub const SW_SHOW: c_int = 5;
+pub const SW_SHOWNA: c_int = 8;
+pub const SW_RESTORE: c_int = 9;
 
 pub const HWND_TOP: HWND = 0 as HWND;
 pub const HWND_TOPMOST: HWND = -1isize as HWND;
@@ -287,6 +289,8 @@ extern "system" {
     pub fn DefWindowProcW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
     pub fn DestroyWindow(hWnd: HWND) -> BOOL;
     pub fn ShowWindow(hWnd: HWND, nCmdShow: c_int) -> BOOL;
+    pub fn IsWindowVisible(hWnd: HWND) -> BOOL;
+    pub fn IsIconic(hWnd: HWND) -> BOOL;
     pub fn UpdateWindow(hWnd: HWND) -> BOOL;
     pub fn GetMessageW(lpMsg: *mut MSG, hWnd: HWND, wMsgFilterMin: UINT, wMsgFilterMax: UINT) -> BOOL;
     pub fn TranslateMessage(lpMsg: *const MSG) -> BOOL;

@@ -83,12 +83,43 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 0
             }
+            0x0112 => {
+                // WM_SYSCOMMAND: remember a user-initiated minimize
+                let cmd = (wp & 0xFFF0) as usize;
+                if cmd == 0xF020 {
+                    with_app(hwnd, |app| app.on_sys_command(cmd));
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            0x0006 => {
+                // WM_ACTIVATE: focus in/out bookkeeping
+                let active = (wp & 0xFFFF) as u16 != 0;
+                with_app(hwnd, |app| {
+                    if active {
+                        app.note_activated();
+                    } else {
+                        app.note_deactivated();
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            0x0005 => {
+                // WM_SIZE: restoring clears "user minimized"
+                let kind = (wp & 0xFFFF) as usize;
+                with_app(hwnd, |app| {
+                    if kind == 0 || kind == 2 {
+                        app.note_activated();
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_COMMAND => {
                 let id = wp & 0xFFFF;
                 with_app(hwnd, |app| app.on_command(id));
                 0
             }
             WM_CLOSE => {
+                crate::diag::log("WM_CLOSE received");
                 if let Some(mut app) = WINDOWS.with(|w| w.borrow_mut().remove(&(hwnd as usize))) {
                     app.save_settings();
                     app.shutdown_workers();
@@ -101,6 +132,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
             }
             WM_DESTROY => {
+                crate::diag::log("WM_DESTROY: exiting message loop");
                 KillTimer(hwnd, TIMER_UI);
                 WINDOWS.with(|w| {
                     w.borrow_mut().remove(&(hwnd as usize));

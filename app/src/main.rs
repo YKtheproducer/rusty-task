@@ -9,6 +9,7 @@
 
 mod app;
 mod dialogs;
+mod diag;
 mod ffi;
 mod mainwin;
 mod menu;
@@ -26,6 +27,10 @@ use crate::util::*;
 use crate::app::App;
 
 fn main() {
+    diag::init();
+    diag::install_panic_hook();
+    diag::log(&format!("startup: pid={} args={:?}", std::process::id(), std::env::args().collect::<Vec<_>>()));
+
     let exe = exe_path();
 
     // diagnostic escape hatch: opens a save dialog and reports the result

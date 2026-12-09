@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use rusty_core::compile::{append_native_payload, read_embedded, CompiledPayload};
 use rusty_core::event::{events_from_bytes, events_to_bytes, LoadIssue};
@@ -76,6 +77,11 @@ pub struct App {
     sample_ms: u32,
     prev_rec: bool,
     prev_play: bool,
+    /// Set when the user minimizes the window from its title bar; system
+    /// minimization (fullscreen apps) restores automatically instead.
+    user_minimized: bool,
+    deactivated_at: Option<Instant>,
+    last_watchdog_at: Instant,
 }
 
 impl App {
@@ -116,6 +122,9 @@ impl App {
             sample_ms,
             prev_rec: false,
             prev_play: false,
+            user_minimized: false,
+            deactivated_at: None,
+            last_watchdog_at: Instant::now(),
         }
     }
 
@@ -442,6 +451,7 @@ impl App {
 
     /// Called from the UI timer: hotkey edge detection + channel drain + title.
     pub fn on_tick(&mut self) {
+        self.watchdog();
         // hotkeys (edge-triggered — the original re-posts while held; we don't)
         let rec_combo = hotkey_combo_down(self.settings.record_key, false);
         if rec_combo && !self.prev_rec {
@@ -571,6 +581,58 @@ impl App {
             TrackPopupMenu(menu, TPM_LEFTALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
             DestroyMenu(menu);
         }
+    }
+
+    /// Keep the toolbar alive through fullscreen apps and display switches:
+    /// if the window was hidden or minimized by the system (not by the user),
+    /// bring it back. Runs on the 50 ms UI timer.
+    pub fn watchdog(&mut self) {
+        let now = Instant::now();
+        if now.duration_since(self.last_watchdog_at) < Duration::from_millis(200) {
+            return;
+        }
+        self.last_watchdog_at = now;
+
+        let visible = unsafe { IsWindowVisible(self.hwnd) } != 0;
+        let iconic = unsafe { IsIconic(self.hwnd) } != 0;
+        if !visible {
+            // hidden (e.g. a fullscreen app closing our desktop): show again
+            crate::diag::log("watchdog: window hidden -> restoring");
+            unsafe {
+                ShowWindow(self.hwnd, SW_SHOWNA);
+            }
+            return;
+        }
+        if iconic && !self.user_minimized {
+            // minimized by the system (fullscreen app): restore
+            crate::diag::log("watchdog: window minimized by system -> restoring");
+            unsafe {
+                ShowWindow(self.hwnd, SW_RESTORE);
+            }
+        }
+    }
+
+    pub fn on_sys_command(&mut self, cmd: usize) {
+        // the user minimizing via the title bar sets the flag: leave it minimized
+        if cmd == 0xF020 {
+            // SC_MINIMIZE
+            self.user_minimized = true;
+            crate::diag::log("user minimized the window");
+        }
+    }
+
+    pub fn note_deactivated(&mut self) {
+        self.deactivated_at = Some(Instant::now());
+    }
+
+    pub fn note_activated(&mut self) {
+        // any focus back clears "the user minimized it a while ago"
+        if let Some(t) = self.deactivated_at {
+            if t.elapsed() > Duration::from_secs(3) {
+                self.user_minimized = false;
+            }
+        }
+        self.deactivated_at = None;
     }
 
     pub fn invalidate(&mut self) {
