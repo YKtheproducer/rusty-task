@@ -1,14 +1,34 @@
 # Rusty Task — TinyTask 1.77 uyumlu Rust portu
 
-TinyTask 1.77'nin davranışsal olarak uyumlu, Rust ile sıfırdan yazılmış
-reimplementasyonu: klavye ve fare girdisini kaydeder, `.rec` dosyalarına
-kaydeder ve aynı formatta oynatır. Ekran görüntüsü + girdi enjeksiyonu ile
-çalışır; hiçbir süreç belleği okunmaz.
+**TinyTask 1.77 ile birebir uyumlu, Rust ile sıfırdan yazılmış klavye/fare makro
+kaydedici ve oynatıcı.** Tek statik `.exe` (371 KB, hiçbir çalışma zamanı
+bağımlılığı yok), konsol penceresi yok, kurulum gerektirmez. Orijinalin `.rec`
+dosyalarını olduğu gibi okur ve orijinalin kabul edeceği dosyaları yazar.
+
+Ekran görüntüsü + girdi enjeksiyonu ile çalışır; hiçbir süreç belleği
+okunmaz — bu yüzden oyunların korumaları tarafından engellenmez.
 
 > Orijinal program: TinyTask 1.77 — "Copyright © 2019, All Rights Reserved".
 > Bu depo orijinal ikiliyi dağıtmaz; yalnızca davranış analizi için kullanıldı.
-> Rust kodu bu repo altında yeni yazılmıştır; lisans seçimi kullanıcıya aittir
-> (öneri: MIT + üstteki atıf notu).
+> Rust kodu bu repo altında yeni yazılmıştır (MIT + üstteki atıf notu).
+
+## Neden Rusty Task?
+
+| | Orijinal TinyTask 1.77 | Rusty Task |
+|---|---|---|
+| Dil / çalışma zamanı | C (ANSI Win32) | Rust, statik bağlı (VC++ runtime gerekmez) |
+| Dosya yolları | ANSI sabit tamponlar (Türkçe/Unicode yollarda kayıp) | Tam Unicode |
+| Zamanlama | `GetTickCount` + timer (49.7 günde taşar, sürüklenir) | `QueryPerformanceCounter` + hibrit bekleme |
+| Kaydetme | Dosyayı silip yazma (çökmede ver kaybı) | Atomik temp + rename |
+| Kısayollar | Pencere odakta değilken kaçırır | Fiziksel tuş durumu: her zaman çalışır |
+| Hotkey | Basılı tutulduğu sürece tekrar tetiklenir | Tek seferlik tetikleme |
+| Derlenen exe | Döngü ayarı 0 ise hiç oynamıyor | Döngü `>= 1` kırpma |
+| Bellek erişimi | Yok (ekran + girdi) | Yok (ekran + girdi) |
+| Dış bağımlılık | — | **Yok** (elle yazılmış Win32 FFI, tek dosya) |
+
+Doğrulama: orijinal ikili ile **canlı farklılama testleri** — kayıt akışı
+birebir, oynatma akışı birebir (±60 ms zamanlama), derlenen exe birebir.
+Ayrıntılar `PARITY.md` içinde.
 
 ## Hızlı başlangıç
 
