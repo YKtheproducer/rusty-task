@@ -45,7 +45,7 @@ pub fn load_from_text(text: &str) -> Settings {
     s.speed_custom = get_int(&pairs, "speed_custom", 8).clamp(1, 1000) as u32;
     s.record_key = get_int(&pairs, "record_key", 0) as u32;
     s.play_key = get_int(&pairs, "play_key", 0) as u32;
-    s.topmost = get_int(&pairs, "topmost", 0) != 0;
+    s.topmost = get_int(&pairs, "topmost", 1) != 0;
     s.hide_captions = get_int(&pairs, "hide_captions", 0) != 0;
     s.toolbar_padding = get_int(&pairs, "toolbar_padding", 5).clamp(0, 255) as u32;
     if let Some(v) = get(&pairs, "toolbar_image") {
@@ -54,6 +54,7 @@ pub fn load_from_text(text: &str) -> Settings {
     let loops = get_int(&pairs, "playback_loops", 0);
     s.playback_loops = loops.max(0) as u32;
     s.continuous_playback = get_int(&pairs, "continuous_playback", 0) != 0;
+    s.keep_visible = get_int(&pairs, "keep_visible", 1) != 0;
     s
 }
 
@@ -87,6 +88,7 @@ pub fn render(s: &Settings) -> String {
         "continuous_playback={}\n",
         u8::from(s.continuous_playback)
     ));
+    out.push_str(&format!("keep_visible={}\n", u8::from(s.keep_visible)));
     out
 }
 

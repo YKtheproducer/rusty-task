@@ -52,6 +52,10 @@ pub fn register_class() {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if std::env::var_os("RT_TRACE").is_some() {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            crate::diag::log(&format!("msg {:#06x} wp={:#x} lp={:#x} ex={:#x}", msg, wp, lp, ex));
+        }
         match msg {
             0x0001 => {
                 SetTimer(hwnd, TIMER_UI, 50, std::ptr::null());
@@ -194,7 +198,12 @@ pub fn create_window(app_settings_loader: impl FnOnce(HWND) -> App, embedded: bo
         app.settings.window_x = x;
         app.settings.window_y = y;
         if app.settings.topmost {
+            crate::diag::log("create_window: applying topmost from settings");
             crate::app::apply_topmost(hwnd, true);
+            let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            crate::diag::log(&format!("create_window: exstyle after topmost = {:#x}", ex));
+        } else {
+            crate::diag::log("create_window: settings.topmost is false");
         }
         WINDOWS.with(|ws| {
             ws.borrow_mut().insert(hwnd as usize, app);

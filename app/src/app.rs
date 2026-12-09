@@ -82,6 +82,7 @@ pub struct App {
     user_minimized: bool,
     deactivated_at: Option<Instant>,
     last_watchdog_at: Instant,
+    last_topmost_at: Instant,
 }
 
 impl App {
@@ -125,6 +126,7 @@ impl App {
             user_minimized: false,
             deactivated_at: None,
             last_watchdog_at: Instant::now(),
+            last_topmost_at: Instant::now(),
         }
     }
 
@@ -585,7 +587,9 @@ impl App {
 
     /// Keep the toolbar alive through fullscreen apps and display switches:
     /// if the window was hidden or minimized by the system (not by the user),
-    /// bring it back. Runs on the 50 ms UI timer.
+    /// bring it back, and re-assert "always on top" so it can never end up
+    /// buried under a maximized browser or game window. Runs on the 50 ms
+    /// UI timer (rate-limited to 5 Hz).
     pub fn watchdog(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.last_watchdog_at) < Duration::from_millis(200) {
@@ -596,18 +600,71 @@ impl App {
         let visible = unsafe { IsWindowVisible(self.hwnd) } != 0;
         let iconic = unsafe { IsIconic(self.hwnd) } != 0;
         if !visible {
-            // hidden (e.g. a fullscreen app closing our desktop): show again
+            // hidden (fullscreen app, display switch): show again
             crate::diag::log("watchdog: window hidden -> restoring");
             unsafe {
                 ShowWindow(self.hwnd, SW_SHOWNA);
             }
-            return;
-        }
-        if iconic && !self.user_minimized {
+        } else if iconic && !self.user_minimized {
             // minimized by the system (fullscreen app): restore
             crate::diag::log("watchdog: window minimized by system -> restoring");
             unsafe {
                 ShowWindow(self.hwnd, SW_RESTORE);
+            }
+        }
+
+        // Re-assert topmost: a tool window can lose its z-order position
+        // whenever another window is activated/minimized.
+        if self.settings.topmost && self.settings.keep_visible && !iconic {
+            if now.duration_since(self.last_topmost_at) >= Duration::from_secs(2) {
+                self.last_topmost_at = now;
+                unsafe {
+                    let ex = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
+                    if ex & WS_EX_TOPMOST == 0 {
+                        crate::diag::log("watchdog: re-asserting topmost");
+                        apply_topmost(self.hwnd, true);
+                    }
+                }
+            }
+        }
+
+        // Off-screen after a resolution change (a game switching modes):
+        // bring the toolbar back to the primary screen.
+        if iconic || !visible {
+            return;
+        }
+        let mut wr = RECT::default();
+        unsafe {
+            GetWindowRect(self.hwnd, &mut wr);
+        }
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        let on_screen = wr.left >= vx + 8
+            && wr.top >= vy + 8
+            && wr.right <= vx + vw - 8
+            && wr.bottom <= vy + vh - 8;
+        if !on_screen {
+            crate::diag::log(&format!(
+                "watchdog: window off-screen ({},{},{},{}) vs desktop ({},{},{},{}) -> recentering",
+                wr.left, wr.top, wr.right, wr.bottom, vx, vy, vw, vh
+            ));
+            let (cw, ch) = self.toolbar.window_size();
+            let (style, ex_style) = unsafe {
+                (
+                    GetWindowLongW(self.hwnd, GWL_STYLE) as DWORD,
+                    GetWindowLongW(self.hwnd, GWL_EXSTYLE) as DWORD,
+                )
+            };
+            let mut want = RECT { left: 0, top: 0, right: cw, bottom: ch };
+            unsafe {
+                AdjustWindowRectEx(&mut want, style, FALSE, ex_style);
+                let w = want.right - want.left;
+                let h = want.bottom - want.top;
+                let screen_w = GetSystemMetrics(SM_CXSCREEN);
+                let screen_h = GetSystemMetrics(SM_CYSCREEN);
+                MoveWindow(self.hwnd, screen_w / 2 - w / 2, screen_h / 2 - h / 2, w, h, TRUE);
             }
         }
     }
@@ -633,6 +690,10 @@ impl App {
             }
         }
         self.deactivated_at = None;
+        // focus regained: if the toolbar ended up buried, re-assert topmost now
+        if self.settings.topmost && self.settings.keep_visible {
+            apply_topmost(self.hwnd, true);
+        }
     }
 
     pub fn invalidate(&mut self) {

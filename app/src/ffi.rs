@@ -94,6 +94,10 @@ pub const VK_SCROLL: c_int = 0x91;
 
 pub const SM_CXSCREEN: c_int = 0;
 pub const SM_CYSCREEN: c_int = 1;
+pub const SM_XVIRTUALSCREEN: c_int = 76;
+pub const SM_YVIRTUALSCREEN: c_int = 77;
+pub const SM_CXVIRTUALSCREEN: c_int = 78;
+pub const SM_CYVIRTUALSCREEN: c_int = 79;
 pub const SM_CXBORDER: c_int = 5;
 pub const SM_CYBORDER: c_int = 6;
 pub const SM_CXDOUBLECLK: c_int = 36;

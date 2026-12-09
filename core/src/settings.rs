@@ -100,12 +100,15 @@ pub struct Settings {
     pub speed_custom: u32,
     pub record_key: u32,
     pub play_key: u32,
+    /// Default on: a six-button toolbar is useless buried under a browser or a
+    /// game window, so Rusty Task starts "always on top" (toggleable).
     pub topmost: bool,
     pub hide_captions: bool,
     pub toolbar_padding: u32,
     pub toolbar_image: String,
     pub playback_loops: u32,
     pub continuous_playback: bool,
+    pub keep_visible: bool,
 }
 
 impl Default for Settings {
@@ -117,12 +120,13 @@ impl Default for Settings {
             speed_custom: 8,
             record_key: 0,
             play_key: 0,
-            topmost: false,
+            topmost: true,
             hide_captions: false,
             toolbar_padding: 5,
             toolbar_image: String::new(),
             playback_loops: 0,
             continuous_playback: false,
+            keep_visible: true,
         }
     }
 }
