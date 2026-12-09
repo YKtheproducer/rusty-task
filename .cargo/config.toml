@@ -1,0 +1,5 @@
+# Fully static, dependency-free Windows builds:
+# the VC++ runtime is linked into the exe, so it runs on a fresh
+# Windows 10/11 x64 machine without installing anything.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# user data written next to the exe at runtime
+*.ini
+*.tmp
+
+# machine-specific REA analysis bundle
+/docs/rea-evidence.json
+
+# editor/OS noise
+.idea/
+.vscode/
+*.log
+Thumbs.db
+desktop.ini

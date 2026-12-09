@@ -1,0 +1,10 @@
+[package]
+name = "rusty-core"
+version = "0.1.0"
+edition = "2021"
+description = "Headless core for the TinyTask-compatible Rust port: event model, .rec codec, playback schedule, settings, compile-to-exe"
+publish = false
+
+[lib]
+name = "rusty_core"
+path = "src/lib.rs"

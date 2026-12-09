@@ -1,0 +1,13 @@
+[package]
+name = "rusty-task"
+version = "0.1.0"
+edition = "2021"
+description = "TinyTask-compatible Rust port: record and replay keyboard/mouse macros (headless core + Win32 presentation layer)"
+publish = false
+
+[[bin]]
+name = "rusty-task"
+path = "src/main.rs"
+
+[dependencies]
+rusty-core = { path = "../core" }
