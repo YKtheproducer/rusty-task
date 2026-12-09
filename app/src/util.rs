@@ -58,10 +58,27 @@ impl Qpc {
         (delta_ms & 0xFFFF_FFFF) as u32
     }
 
-    /// Wait at least `ms` milliseconds with a hybrid sleep/spin for accuracy.
+    /// Wait at least `ms` milliseconds.
+    ///
+    /// Long waits use a kernel waitable timer (precise, zero CPU burn);
+    /// short waits spin, which is cheaper than any kernel transition.
     pub fn wait_ms(&self, ms: u32) {
         if ms == 0 {
             return;
+        }
+        if ms >= 8 {
+            unsafe {
+                let h = CreateWaitableTimerW(std::ptr::null(), FALSE, std::ptr::null());
+                if !h.is_null() {
+                    let due = -((ms as i64) * 10_000); // 100ns units, relative
+                    if SetWaitableTimer(h, &due, 0, std::ptr::null(), std::ptr::null(), FALSE) != 0 {
+                        WaitForSingleObject(h, 0xFFFF_FFFF);
+                    }
+                    CancelWaitableTimer(h);
+                    CloseHandle(h);
+                    return;
+                }
+            }
         }
         let start = self.now_raw();
         let target = start + (ms as i64) * self.freq.max(1) / 1000;

@@ -375,6 +375,11 @@ extern "system" {
     pub fn SendInput(cInputs: UINT, pInputs: *const INPUT, cbSize: c_int) -> UINT;
     pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
     pub fn DestroyCursor(hCursor: HCURSOR) -> BOOL;
+    pub fn CreateWaitableTimerW(lpTimerAttributes: *const c_void, bManualReset: BOOL, lpTimerName: *const u16) -> *mut c_void;
+    pub fn SetWaitableTimer(hTimer: *mut c_void, lpDueTime: *const i64, lPeriod: LONG, pfnCompletionRoutine: *const c_void, lpArgToCompletionRoutine: *const c_void, fResume: BOOL) -> BOOL;
+    pub fn WaitForSingleObject(hHandle: *mut c_void, dwMilliseconds: DWORD) -> DWORD;
+    pub fn CancelWaitableTimer(hTimer: *mut c_void) -> BOOL;
+    pub fn CloseHandle(hObject: *mut c_void) -> BOOL;
     pub fn GetLastError() -> u32;
     pub fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> BOOL;
     pub fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> BOOL;

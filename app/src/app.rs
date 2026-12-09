@@ -759,6 +759,10 @@ impl App {
     /// buried under a maximized browser or game window. Runs on the 50 ms
     /// UI timer (rate-limited to 5 Hz).
     pub fn watchdog(&mut self) {
+        // compiled-exe mode runs deliberately hidden; never fight that
+        if self.embedded.is_some() {
+            return;
+        }
         let now = Instant::now();
         if now.duration_since(self.last_watchdog_at) < Duration::from_millis(200) {
             return;

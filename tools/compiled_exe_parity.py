@@ -72,9 +72,25 @@ def payload(evs):
     return out
 
 
+def anchored(orig_evs, cap_evs, count):
+    """Find the recording's first event inside the capture, then take the
+    next `count` events. Survives ambient mouse noise from games."""
+    want = payload(orig_evs)
+    have = sig(cap_evs)
+    for i in range(len(have)):
+        if have[i] == want[0]:
+            seg = have[i:i + count]
+            if len(seg) == count and all(have[i + j] == want[j] for j in range(min(count, len(want)))):
+                return seg
+    return None
+
+
 so, sn = payload(orig), payload(new)
+anchored_seg = anchored(orig, new, len(so))
 print("compared:", len(so), len(sn))
-print("streams identical:", so == sn)
+sn2 = anchored_seg if anchored_seg is not None else sn
+print("streams identical:", so == sn2)
+sn = sn2
 if so != sn:
     for i, (a, b) in enumerate(zip(so, sn)):
         if a != b:

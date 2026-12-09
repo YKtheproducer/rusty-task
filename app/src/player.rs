@@ -264,7 +264,7 @@ fn run_visual_wait(
         return true;
     };
     let opts = rusty_core::vision::WaitOptions {
-        interval_ms: 50,
+        interval_ms: 40,
         timeout_ms: settings.vision_timeout_ms.max(ev.data2.max(200) as u64),
         threshold: settings.vision_threshold,
         region: None,
