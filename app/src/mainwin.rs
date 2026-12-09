@@ -117,6 +117,37 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
+            0x0004 => {
+                // WM_SIZING: don't let the window collapse below the toolbar
+                with_app(hwnd, |app| {
+                    let (cw, ch) = app.toolbar.window_size();
+                    let (style, ex) = unsafe {
+                        (
+                            GetWindowLongW(hwnd, GWL_STYLE) as DWORD,
+                            GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD,
+                        )
+                    };
+                    let mut want = RECT { left: 0, top: 0, right: cw, bottom: ch };
+                    unsafe {
+                        AdjustWindowRectEx(&mut want, style, FALSE, ex);
+                    }
+                    let min_w = want.right - want.left;
+                    let min_h = want.bottom - want.top;
+                    let rp = lp as *mut RECT;
+                    if !rp.is_null() {
+                        unsafe {
+                            let r = &mut *rp;
+                            if r.right - r.left < min_w {
+                                r.right = r.left + min_w;
+                            }
+                            if r.bottom - r.top < min_h {
+                                r.bottom = r.top + min_h;
+                            }
+                        }
+                    }
+                });
+                1
+            }
             WM_COMMAND => {
                 let id = wp & 0xFFFF;
                 with_app(hwnd, |app| app.dispatch_command(id));
@@ -155,7 +186,14 @@ pub fn create_window(app_settings_loader: impl FnOnce(HWND) -> App, embedded: bo
         let name = wide(CLASS_NAME);
         let title = wide("Rusty Task");
         let ex_style = WS_EX_TOOLWINDOW;
-        let style = WS_POPUP | WS_BORDER | WS_DLGFRAME | WS_SYSMENU | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        // resizable: WS_THICKFRAME lets the user size the toolbar by hand
+        let style = WS_POPUP
+            | WS_BORDER
+            | WS_DLGFRAME
+            | WS_SYSMENU
+            | WS_THICKFRAME
+            | WS_CLIPSIBLINGS
+            | WS_CLIPCHILDREN;
 
         let hwnd = CreateWindowExW(
             ex_style,

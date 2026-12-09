@@ -39,6 +39,7 @@ pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_CAPTION: u32 = 0x00C0_0000;
 pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const WS_THICKFRAME: u32 = 0x0004_0000;
 
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;

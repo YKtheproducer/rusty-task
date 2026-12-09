@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="RustyTask" version="1.7.7.0" processorArchitecture="*" />
+  <description>Windows Shell</description>
+  <!-- per-monitor v2 DPI awareness: without this the OS virtualizes our
+       window on high-DPI displays, which collapses the window layout (the
+       toolbar area renders empty). -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, Unaware</dpiAwareness>
+    </windowsSettings>
+  </application>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" language="*" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" version="6.0.0.0"/>
+    </dependentAssembly>
+  </dependency>
+</assembly>
