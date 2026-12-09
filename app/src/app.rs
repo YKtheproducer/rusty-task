@@ -727,6 +727,12 @@ impl App {
         if iconic || !visible {
             return;
         }
+        // Safety net: repaint on every tick while idle. If the UI thread was
+        // ever stuck inside a modal dialog, the toolbar comes back the moment
+        // the thread is free again instead of staying blank.
+        if self.state == RunState::Idle {
+            self.invalidate();
+        }
         let mut wr = RECT::default();
         unsafe {
             GetWindowRect(self.hwnd, &mut wr);
