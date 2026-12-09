@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use crate::ffi::*;
+
 use crate::util::{to_string, wide};
 
 thread_local! {
@@ -78,13 +79,29 @@ pub fn prompt_number(owner: HWND, caption: &str, label: &str, initial: u32) -> O
         RegisterClassExW(&wc);
 
         let caption_w = wide(caption);
+        // topmost + centered on the owner: without WS_EX_TOPMOST the prompt
+        // opens BEHIND our own topmost toolbar, the user cannot close it, the
+        // UI thread stays blocked in this modal loop and the toolbar stops
+        // repainting (an empty gray window).
+        let (ox, oy) = if !owner.is_null() {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(owner, &mut r) };
+            (r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2)
+        } else {
+            (
+                unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2,
+                unsafe { GetSystemMetrics(SM_CYSCREEN) } / 2,
+            )
+        };
+        let dlg_x = ox - 200;
+        let dlg_y = oy - 80;
         let dlg = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT,
+            WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT | WS_EX_TOPMOST,
             cls.as_ptr(),
             caption_w.as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPSIBLINGS,
-            240,
-            240,
+            dlg_x,
+            dlg_y,
             400,
             160,
             owner,
@@ -94,6 +111,10 @@ pub fn prompt_number(owner: HWND, caption: &str, label: &str, initial: u32) -> O
         );
         if dlg.is_null() {
             return None;
+        }
+        // keep it in front and focused
+        unsafe {
+            SetWindowPos(dlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         }
         PROMPT_RESULT.with(|r| r.set(None));
 
@@ -156,6 +177,10 @@ pub fn prompt_number(owner: HWND, caption: &str, label: &str, initial: u32) -> O
             std::ptr::null(),
         );
 
+        unsafe {
+            SetForegroundWindow(dlg);
+            ShowWindow(dlg, SW_SHOW);
+        }
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let got = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);

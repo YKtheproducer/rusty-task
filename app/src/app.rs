@@ -261,6 +261,7 @@ impl App {
                     self.update_title();
                     self.invalidate();
                 }
+                self.repaint_after_modal();
             }
             CMD_SAVE => {
                 if self.state != RunState::Idle || self.rec.is_empty() {
@@ -280,6 +281,7 @@ impl App {
                     self.update_title();
                     self.invalidate();
                 }
+                self.repaint_after_modal();
             }
             CMD_COMPILE => {
                 if self.state != RunState::Idle || self.rec.is_empty() {
