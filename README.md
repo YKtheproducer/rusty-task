@@ -105,6 +105,27 @@ geçirildi; tüm kurallar `PARITY.md` içinde kayıtlıdır. Doğrulama:
 8. **Yapışkan tuş koruması** kayıt/oynatma başında ve hata yollarında.
 9. Yükseltilmiş (admin) hedeflere girdi gönderilemezse net hata raporu.
 
+## Advanced mod (görüntü-tabanlı oynatma)
+
+Klasik modda adımlar arasındaki süreler kayıttan okunur (sabit zamanlayıcı).
+Advanced modda ise oynatma, ekranda bir görselin belirmesini bekler:
+
+1. Sağ tık → **Playback Mode → Advanced (waits for visuals)**.
+2. İzlemek istediğin arayüz öğesinin üzerine fareyi getir → sağ tık →
+   **Add Visual Wait (cursor area)…** (ekrandan 96×96 örnek alınır).
+3. Kaydı kaydet → şablon .rec dosyasının yanına xxx.wait00.png olarak
+   yazılır.
+4. Oynat → motor ekranı yakalar, şablonu arar (NCC eşleştirme,
+   çok ölçekli arama ~100 ms) ve bulunca bir sonraki adıma geçer.
+
+Görsel bulunamazsa zaman aşımına kadar bekler (Vision Timeout menüden
+ayarlanır, varsayılan 8 sn) ve oynatmaya devam eder. Klasik modda aynı
+kayıt sabit sürelerle oynar.
+
+Ekran görüntüsü yakalama GDI BitBlt ile, şablonlar PNG (image kütüphanesi),
+eşleştirme kendi matcher'ımızla (bağımlılık yok, testli). 12 birim testi:
+konum bulma, eşik, zaman aşımı, değişim algılama.
+
 ## Tanılama anahtarları
 
 | Anahtar | Davranış |

@@ -13,6 +13,10 @@ pub const LOAD_SLACK: usize = 0x1000;
 /// Message ids match the Win32 values the original used.
 pub mod ty {
     pub const KEY_DOWN: u32 = 0x100;
+    /// Vision wait (Advanced mode): data1 = template asset id, data2 = timeout ms.
+    /// Unknown types are skipped by the original player too, so .rec files with
+    /// visual waits stay loadable by TinyTask 1.77.
+    pub const VISUAL_WAIT: u32 = 0x300;
     pub const KEY_UP: u32 = 0x101;
     pub const MOUSE_MOVE: u32 = 0x200;
     pub const L_DOWN: u32 = 0x201;

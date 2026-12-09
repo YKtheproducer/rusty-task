@@ -106,6 +106,27 @@ every rule is recorded in [`PARITY.en.md`](PARITY.en.md). Verified:
 8. **Stuck-key protection** at record/playback start and on error paths.
 9. Clear error reporting when input cannot be delivered (elevated targets).
 
+## Advanced mode (vision-driven playback)
+
+In classic mode the waits between steps come from the recording (fixed
+timers). In advanced mode playback waits for a screen visual instead:
+
+1. Right-click → **Playback Mode → Advanced (waits for visuals)**.
+2. Put the cursor over the UI element you want to watch → right-click →
+   **Add Visual Wait (cursor area)…** (a 96x96 sample is captured).
+3. Save the recording → the template is written next to the .rec as
+   xxx.wait00.png.
+4. Play → the engine grabs the screen, searches for the template
+   (NCC matching, multi-scale search, ~100 ms) and continues when found.
+
+If the visual never appears, playback waits for the timeout
+   (Vision Timeout, default 8 s) and continues. The same recording plays with
+   fixed timing in classic mode.
+
+Capture uses GDI BitBlt, templates are PNG (the image crate), the matcher is
+ours (no extra dependency, unit-tested): position finding, thresholds,
+timeouts, change detection.
+
 ## Diagnostics flags
 
 | Flag | Behavior |

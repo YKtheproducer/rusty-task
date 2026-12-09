@@ -55,6 +55,12 @@ pub fn load_from_text(text: &str) -> Settings {
     s.playback_loops = loops.max(0) as u32;
     s.continuous_playback = get_int(&pairs, "continuous_playback", 0) != 0;
     s.keep_visible = get_int(&pairs, "keep_visible", 1) != 0;
+    s.mode = match get_int(&pairs, "mode", 0) {
+        1 => crate::settings::PlaybackMode::Advanced,
+        _ => crate::settings::PlaybackMode::Classic,
+    };
+    s.vision_timeout_ms = get_int(&pairs, "vision_timeout_ms", 8000).max(200) as u64;
+    s.vision_threshold = (get_int(&pairs, "vision_threshold_pct", 85).clamp(50, 99) as f32) / 100.0;
     s
 }
 
@@ -89,6 +95,12 @@ pub fn render(s: &Settings) -> String {
         u8::from(s.continuous_playback)
     ));
     out.push_str(&format!("keep_visible={}\n", u8::from(s.keep_visible)));
+    out.push_str(&format!("mode={}\n", match s.mode {
+        crate::settings::PlaybackMode::Advanced => 1,
+        crate::settings::PlaybackMode::Classic => 0,
+    }));
+    out.push_str(&format!("vision_timeout_ms={}\n", s.vision_timeout_ms));
+    out.push_str(&format!("vision_threshold_pct={}\n", (s.vision_threshold * 100.0).round() as i64));
     out
 }
 

@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use rusty_core::event::EventType;
 use rusty_core::plan::{build_plan, PlanStep, StepAction};
 use rusty_core::recording::Recording;
-use rusty_core::settings::Settings;
+use rusty_core::settings::{PlaybackMode, Settings};
 
 use crate::ffi::*;
 use crate::util::*;
@@ -105,6 +105,12 @@ impl Player {
                     break;
                 }
                 let plan = build_plan(&rec, speed);
+                let advanced = settings.mode == PlaybackMode::Advanced;
+                let mut source: Option<crate::screen::DesktopSource> = if advanced {
+                    Some(crate::screen::DesktopSource::new())
+                } else {
+                    None
+                };
                 let clock = Qpc::new();
                 for step in &plan.steps {
                     if step.delay_ms > 0 {
@@ -115,14 +121,24 @@ impl Player {
                         break 'outer;
                     }
                     match step.action {
-                        StepAction::Play(i) => match play_event(&rec.events[i]) {
-                            Ok(()) => {}
-                            Err(e) => {
-                                let _ = tx.send(PlayMsg::Stopped);
-                                let _ = e;
-                                break 'outer;
+                        StepAction::Play(i) => {
+                            let ev = &rec.events[i];
+                            if ev.ty == rusty_core::event::ty::VISUAL_WAIT {
+                                if !run_visual_wait(&rec, ev, &settings, source.as_mut()) {
+                                    let _ = tx.send(PlayMsg::Stopped);
+                                    break 'outer;
+                                }
+                                continue;
                             }
-                        },
+                            match play_event(ev) {
+                                Ok(()) => {}
+                                Err(e) => {
+                                    let _ = tx.send(PlayMsg::Stopped);
+                                    let _ = e;
+                                    break 'outer;
+                                }
+                            }
+                        }
                         StepAction::FastMove(i) => {
                             send_mouse_move(rec.events[i].data1 as i32, rec.events[i].data2 as i32);
                             sleep_ms(1);
@@ -163,6 +179,11 @@ impl Player {
 
 /// Play one event through the input API (PARITY.md Â§5).
 pub fn play_event(e: &rusty_core::event::Event) -> Result<(), &'static str> {
+    if e.ty == rusty_core::event::ty::VISUAL_WAIT {
+        // advanced-mode events are executed by the caller (they need the
+        // recording's templates); a no-op in classic mode.
+        return Ok(());
+    }
     match EventType::from_raw(e.ty) {
         Some(EventType::KeyDown) => {
             send_key(e.vk(), e.scan(), false);
@@ -221,6 +242,64 @@ pub fn step_summary(step: &PlanStep) -> String {
     match step.action {
         StepAction::Play(i) => format!("#{} ({}ms)", i, step.delay_ms),
         StepAction::FastMove(i) => format!("ff#{} ({}ms)", i, step.delay_ms),
+    }
+}
+
+/// Execute a visual-wait event in advanced mode: poll the screen until the
+/// template appears (or the timeout hits). Returns false to abort playback.
+fn run_visual_wait(
+    rec: &Recording,
+    ev: &rusty_core::event::Event,
+    settings: &Settings,
+    source: Option<&mut crate::screen::DesktopSource>,
+) -> bool {
+    let Some(template) = rec.template_for(ev.data1) else {
+        crate::diag::log(&format!("visual wait: missing template #{}", ev.data1));
+        return true; // nothing to wait for: continue
+    };
+    let Some(src) = source else {
+        // classic mode: a visual wait is just its recorded timeout
+        let ms = ev.data2.min(60_000);
+        crate::util::sleep_ms(ms);
+        return true;
+    };
+    let opts = rusty_core::vision::WaitOptions {
+        interval_ms: 50,
+        timeout_ms: settings.vision_timeout_ms.max(ev.data2.max(200) as u64),
+        threshold: settings.vision_threshold,
+        region: None,
+    };
+    let outcome = rusty_core::vision::wait_for(
+        src,
+        &rusty_core::vision::WaitTarget::Appear(template.clone()),
+        &opts,
+    );
+    match outcome {
+        rusty_core::vision::WaitOutcome::Found(m) => {
+            crate::diag::log(&format!(
+                "visual wait #{} matched at ({},{}) score={:.2}",
+                ev.data1, m.x, m.y, m.score
+            ));
+            true
+        }
+        rusty_core::vision::WaitOutcome::Changed => true,
+        rusty_core::vision::WaitOutcome::Timeout { elapsed_ms, polls } => {
+            // diagnostics: what was the best score we saw?
+            let frame = rusty_core::vision::ScreenSource::grab(src);
+            let best = rusty_core::vision::find_template_best(
+                &frame,
+                template,
+                None,
+            );
+            crate::diag::log(&format!(
+                "visual wait #{} timed out after {} ms ({} polls); best score={:?} screen={}x{} template={}x{}",
+                ev.data1, elapsed_ms, polls,
+                best.map(|m| (m.x, m.y, (m.score * 1000.0) as i32)),
+                frame.width, frame.height,
+                template.frame.width, template.frame.height
+            ));
+            true // keep playing; the timeline continues without the visual
+        }
     }
 }
 

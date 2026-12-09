@@ -85,7 +85,24 @@ pub fn build_context_menu(app: &mut App) -> HMENU {
         let about = wide("&About Rusty Task");
         AppendMenuW(menu, 0, CMD_ABOUT, about.as_ptr());
 
-        let hint = wide(match app.state {
+        // playback mode submenu
+    let mode_menu = CreatePopupMenu();
+    let classic = wide("Classic (recorded timing)");
+    let advanced = wide("Advanced (waits for visuals)");
+    let mode_checked = |m: rusty_core::settings::PlaybackMode| -> UINT {
+        if app.settings.mode == m { MF_CHECKED } else { 0 }
+    };
+    AppendMenuW(mode_menu, mode_checked(rusty_core::settings::PlaybackMode::Classic), CMD_MODE_CLASSIC, classic.as_ptr());
+    AppendMenuW(mode_menu, mode_checked(rusty_core::settings::PlaybackMode::Advanced), CMD_MODE_ADVANCED, advanced.as_ptr());
+    let mode_popup = wide("Playback Mode");
+    AppendMenuW(menu, MF_POPUP, mode_menu as usize, mode_popup.as_ptr());
+
+    let add_wait = wide("Add Visual Wait (cursor area)...");
+    AppendMenuW(menu, 0, CMD_ADD_VISUAL_WAIT, add_wait.as_ptr());
+    let vto = wide(&format!("Vision Timeout: {} ms", app.settings.vision_timeout_ms));
+    AppendMenuW(menu, 0, CMD_VISION_TIMEOUT, vto.as_ptr());
+
+    let hint = wide(match app.state {
             RunState::Recording => "Recording…",
             RunState::Playing => "Playing…",
             RunState::Idle if app.rec.is_empty() => "Nothing Recorded — press the blue button",

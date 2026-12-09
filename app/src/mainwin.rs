@@ -185,7 +185,10 @@ pub fn create_window(app_settings_loader: impl FnOnce(HWND) -> App, embedded: bo
     unsafe {
         let name = wide(CLASS_NAME);
         let title = wide("Rusty Task");
-        let ex_style = WS_EX_TOOLWINDOW;
+        // no WS_EX_TOOLWINDOW here: tool windows are excluded from Alt+Tab and
+        // the taskbar, which is exactly why the toolbar used to vanish when
+        // the user pressed Alt+Tab.
+        let ex_style = 0;
         // resizable: WS_THICKFRAME lets the user size the toolbar by hand
         let style = WS_POPUP
             | WS_BORDER

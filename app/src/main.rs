@@ -14,6 +14,7 @@ mod ffi;
 mod mainwin;
 mod menu;
 mod player;
+mod screen;
 mod recorder;
 mod toolbar;
 mod util;

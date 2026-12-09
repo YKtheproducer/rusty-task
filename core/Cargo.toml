@@ -8,3 +8,6 @@ publish = false
 [lib]
 name = "rusty_core"
 path = "src/lib.rs"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

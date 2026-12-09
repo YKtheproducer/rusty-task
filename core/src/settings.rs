@@ -61,6 +61,22 @@ impl Speed {
     }
 }
 
+
+/// How the player advances between steps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlaybackMode {
+    /// Fixed recorded timing (classic TinyTask behaviour).
+    Classic,
+    /// Wait for screen visuals instead of fixed delays (advanced mode).
+    Advanced,
+}
+
+impl Default for PlaybackMode {
+    fn default() -> Self {
+        PlaybackMode::Classic
+    }
+}
+
 /// Hotkey selection shared by record/play.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hotkey {
@@ -92,7 +108,7 @@ impl Hotkey {
 }
 
 /// All `[TinyTask]` INI keys with the original's defaults.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub window_x: i32,
     pub window_y: i32,
@@ -109,6 +125,9 @@ pub struct Settings {
     pub playback_loops: u32,
     pub continuous_playback: bool,
     pub keep_visible: bool,
+    pub mode: PlaybackMode,
+    pub vision_timeout_ms: u64,
+    pub vision_threshold: f32,
 }
 
 impl Default for Settings {
@@ -127,6 +146,9 @@ impl Default for Settings {
             playback_loops: 0,
             continuous_playback: false,
             keep_visible: true,
+            mode: PlaybackMode::Classic,
+            vision_timeout_ms: 8000,
+            vision_threshold: 0.85,
         }
     }
 }

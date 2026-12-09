@@ -12,6 +12,7 @@ pub mod ini;
 pub mod plan;
 pub mod recording;
 pub mod settings;
+pub mod vision;
 
 pub use compile::{CompiledPayload, ORIGINAL_EXE_SIZE};
 pub use event::{Event, EventType, EVENT_LEN, GROW_CHUNK, LOAD_SLACK};

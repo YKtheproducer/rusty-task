@@ -199,6 +199,23 @@ pub struct BITMAP {
     pub bmBits: *mut c_void,
 }
 
+/// Matches Win32 BITMAPINFOHEADER layout (the ffi names stay stable).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BITMAPINFOHEADER_FFI {
+    pub biSize: DWORD,
+    pub biWidth: LONG,
+    pub biHeight: LONG,
+    pub biPlanes: WORD,
+    pub biBitCount: WORD,
+    pub biCompression: DWORD,
+    pub biSizeImage: DWORD,
+    pub biXPelsPerMeter: LONG,
+    pub biYPelsPerMeter: LONG,
+    pub biClrUsed: DWORD,
+    pub biClrImportant: DWORD,
+}
+
 pub const IMAGE_BITMAP: UINT = 0;
 pub const LR_LOADFROMFILE: UINT = 0x0010;
 pub const LR_CREATEDIBSECTION: UINT = 0x2000;
@@ -332,6 +349,8 @@ extern "system" {
     pub fn Ellipse(hDC: HDC, left: c_int, top: c_int, right: c_int, bottom: c_int) -> BOOL;
     pub fn Polygon(hDC: HDC, lpPoints: *const POINT, nCount: c_int) -> BOOL;
     pub fn GetStockObject(i: c_int) -> HGDIOBJ;
+    pub fn CreateCompatibleBitmap(hdc: HDC, cx: c_int, cy: c_int) -> HBITMAP;
+    pub fn GetDIBits(hdc: HDC, hbm: HBITMAP, start: UINT, lines: UINT, lpvBits: *mut c_void, lpbmi: *mut BITMAPINFOHEADER_FFI, usage: UINT) -> c_int;
     pub fn TrackPopupMenu(hMenu: HMENU, uFlags: UINT, x: c_int, y: c_int, nReserved: c_int, hWnd: HWND, prcRect: *const RECT) -> BOOL;
     pub fn CreatePopupMenu() -> HMENU;
     pub fn AppendMenuW(hMenu: HMENU, uFlags: UINT, uIDNewItem: usize, lpNewItem: *const u16) -> BOOL;

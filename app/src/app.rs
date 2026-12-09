@@ -11,7 +11,7 @@ use rusty_core::compile::{append_native_payload, read_embedded, CompiledPayload}
 use rusty_core::event::{events_from_bytes, events_to_bytes, LoadIssue};
 use rusty_core::ini;
 use rusty_core::recording::{format_clock, Recording};
-use rusty_core::settings::{Hotkey, Settings, Speed};
+use rusty_core::settings::{Hotkey, PlaybackMode, Settings, Speed};
 
 use crate::dialogs;
 use crate::ffi::*;
@@ -42,6 +42,10 @@ pub const CMD_CAPTIONS: usize = 0x8018;
 pub const CMD_TOOLBAR_PICK: usize = 0x801a;
 pub const CMD_TOOLBAR_DEFAULT: usize = 0x801b;
 pub const CMD_CUSTOM_SPEED_DLG: usize = 0x8019;
+pub const CMD_MODE_CLASSIC: usize = 0x8020;
+pub const CMD_MODE_ADVANCED: usize = 0x8021;
+pub const CMD_ADD_VISUAL_WAIT: usize = 0x8022;
+pub const CMD_VISION_TIMEOUT: usize = 0x8023;
 
 pub const TIMER_UI: usize = 0x3ed;
 
@@ -173,6 +177,7 @@ impl App {
         match events {
             Ok(ev) => {
                 let mut rec = Recording::from_events(ev);
+                rec.visual_waits = Recording::load_visual_waits(path);
                 rec.title = path.display().to_string();
                 if rec.is_empty() {
                     return Err("Nothing Recorded".into());
@@ -209,6 +214,10 @@ impl App {
         }
         let bytes = events_to_bytes(&self.rec.events);
         atomic_write(path, &bytes).map_err(|e| format!("Unable to write file: {}", e))?;
+        // visual-wait templates live next to the .rec
+        if let Err(e) = self.rec.save_visual_waits(path) {
+            crate::diag::log(&format!("visual wait save failed: {}", e));
+        }
         self.rec.title = path.display().to_string();
         self.rec_file = Some(path.to_path_buf());
         Ok(())
@@ -372,9 +381,74 @@ impl App {
                     self.set_hint(&format!("Playback hotkey: {}", Hotkey::from_ini(mapped).label()));
                 }
             }
+            CMD_MODE_CLASSIC => {
+                self.settings.mode = PlaybackMode::Classic;
+                self.set_hint("Mode: Classic (recorded timing)");
+            }
+            CMD_MODE_ADVANCED => {
+                self.settings.mode = PlaybackMode::Advanced;
+                self.set_hint("Mode: Advanced (waits for screen visuals)");
+            }
+            CMD_VISION_TIMEOUT => self.ask_vision_timeout(),
+            CMD_ADD_VISUAL_WAIT => {
+                self.add_visual_wait()
+            }
             _ => {}
         }
         self.invalidate();
+    }
+
+    fn ask_vision_timeout(&mut self) {
+        let v = dialogs::prompt_number(
+            self.hwnd,
+            "Vision Wait Timeout",
+            "Maximum wait for the visual to appear (ms):",
+            self.settings.vision_timeout_ms as u32,
+        );
+        if let Some(v) = v {
+            self.settings.vision_timeout_ms = (v as u64).clamp(200, 600_000);
+        }
+        self.repaint_after_modal();
+    }
+
+    /// Capture the screen around the cursor as a wait template and append a
+    /// visual-wait event to the current recording.
+    fn add_visual_wait(&mut self) {
+        let grabber = crate::screen::ScreenGrabber::new();
+        let mut pt = POINT { x: 0, y: 0 };
+        get_cursor(&mut pt);
+        let (cw, chh) = grabber.size();
+        let size = 96.min(cw.min(chh));
+        let Some(frame) = grabber.grab_around(pt.x, pt.y, size, size) else {
+            dialogs::error(self.hwnd, "Could not capture the screen.", self.topmost());
+            return;
+        };
+        let name = format!("wait at ({},{})", pt.x, pt.y);
+        let template = rusty_core::vision::Template { name, frame };
+        let timeout = self.settings.vision_timeout_ms as u32;
+
+        if self.rec_file.is_none() && self.rec.is_empty() {
+            // nothing to attach to: warn
+            dialogs::info(
+                self.hwnd,
+                "Load or record something first: a visual wait is stored together\n\
+                 with the recording (next to the .rec file).",
+                self.topmost(),
+            );
+            return;
+        }
+        let id = self.rec.push_visual_wait(template.clone(), timeout);
+        // persist the template next to the recording (if it has a file)
+        if let Some(path) = self.rec_file.clone() {
+            if let Err(e) = self.rec.save_visual_waits(&path) {
+                crate::diag::log(&format!("visual wait save failed: {}", e));
+            }
+        }
+        self.set_hint(&format!(
+            "Visual wait #{} added ({} ms timeout) — plays in Advanced mode",
+            id, timeout
+        ));
+        self.update_title();
     }
 
     fn repaint_after_modal(&mut self) {
