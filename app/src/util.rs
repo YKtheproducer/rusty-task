@@ -140,20 +140,10 @@ pub fn send_key(vk: u32, scan: u32, up: bool) {
     if is_ext {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    let input = INPUT {
-        kind: INPUT_KEYBOARD,
-        data: InputData {
-            ki: KEYBDINPUT {
-                wVk: vk as WORD,
-                wScan: scan as WORD,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
+    // keybd_event (not SendInput): preserves the injected VK exactly like the
+    // original's playback, so a re-recorded replay matches byte for byte.
     unsafe {
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as c_int);
+        keybd_event(vk as BYTE, scan as BYTE, flags, 0);
     }
 }
 
@@ -188,21 +178,8 @@ pub fn send_mouse_button(down: bool, right: bool) {
         (true, true) => MOUSEEVENTF_RIGHTDOWN,
         (false, true) => MOUSEEVENTF_RIGHTUP,
     };
-    let input = INPUT {
-        kind: INPUT_MOUSE,
-        data: InputData {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
     unsafe {
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as c_int);
+        mouse_event(flags, 0, 0, 0, 0);
     }
 }
 

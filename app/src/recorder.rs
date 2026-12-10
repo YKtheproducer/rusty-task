@@ -118,6 +118,12 @@ impl Recorder {
                     let bit = (down as i16 >> 15) as u8;
                     if key_state[vk] != bit {
                         key_state[vk] = bit;
+                        // keep the left/right variants in sync so they do not
+                        // fire a duplicate event on the next poll
+                        for &sib in modifier_variants(vk as u32) {
+                            let s = unsafe { GetAsyncKeyState(sib as c_int) };
+                            key_state[sib as usize] = (s as i16 >> 15) as u8;
+                        }
                         let now = clock.ms();
                         match vk {
                             1 => {
@@ -201,4 +207,14 @@ pub fn count_kinds(rec: &Recording) -> [usize; 7] {
         counts[idx] += 1;
     }
     counts
+}
+
+/// Generic VK and its left/right variants share async state.
+pub fn modifier_variants(vk: u32) -> &'static [u32] {
+    match vk {
+        0x10 | 0xA0 | 0xA1 => &[0x10, 0xA0, 0xA1],
+        0x11 | 0xA2 | 0xA3 => &[0x11, 0xA2, 0xA3],
+        0x12 | 0xA4 | 0xA5 => &[0x12, 0xA4, 0xA5],
+        _ => &[],
+    }
 }
