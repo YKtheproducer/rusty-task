@@ -2,13 +2,10 @@
 
 **[English](README.en.md) | [Türkçe](README.md)**
 
-**TinyTask 1.77 ile birebir uyumlu, Rust ile sıfırdan yazılmış klavye/fare makro
-kaydedici ve oynatıcı.** Tek statik `.exe` (371 KB, hiçbir çalışma zamanı
-bağımlılığı yok), konsol penceresi yok, kurulum gerektirmez. Orijinalin `.rec`
-dosyalarını olduğu gibi okur ve orijinalin kabul edeceği dosyaları yazar.
-
-Ekran görüntüsü + girdi enjeksiyonu ile çalışır; hiçbir süreç belleği
-okunmaz — bu yüzden oyunların korumaları tarafından engellenmez.
+**TinyTask 1.77 kayıt biçimini destekleyen, Rust ile yazılmış klavye ve fare
+makro kaydedicisi ve oynatıcısı.** Tek statik Windows çalıştırılabilir
+dosyası olarak sunulur. Kayıt Windows girdi kancalarını, oynatma Windows
+girdi enjeksiyonunu, görsel beklemeler ekran görüntülerini kullanır.
 
 > Orijinal program: TinyTask 1.77 — "Copyright © 2019, All Rights Reserved".
 > Bu depo orijinal ikiliyi dağıtmaz; yalnızca davranış analizi için kullanıldı.
@@ -20,17 +17,17 @@ okunmaz — bu yüzden oyunların korumaları tarafından engellenmez.
 |---|---|---|
 | Dil / çalışma zamanı | C (ANSI Win32) | Rust, statik bağlı (VC++ runtime gerekmez) |
 | Dosya yolları | ANSI sabit tamponlar (Türkçe/Unicode yollarda kayıp) | Tam Unicode |
-| Zamanlama | `GetTickCount` + timer (49.7 günde taşar, sürüklenir) | `QueryPerformanceCounter` + hibrit bekleme |
-| Kaydetme | Dosyayı silip yazma (çökmede ver kaybı) | Atomik temp + rename |
-| Kısayollar | Pencere odakta değilken kaçırır | Fiziksel tuş durumu: her zaman çalışır |
+| Zamanlama | `GetTickCount` + zamanlayıcı | Kayıtta QPC zaman damgası, oynatmada mutlak hedef zaman |
+| Kaydetme | Dosyayı silip yazma | Geçici dosya ve yeniden adlandırma, gerekirse doğrudan yazma |
+| Kısayollar | Pencerenin girdi durumuna bağlı | Windows genel tuş durumu |
 | Hotkey | Basılı tutulduğu sürece tekrar tetiklenir | Tek seferlik tetikleme |
 | Derlenen exe | Döngü ayarı 0 ise hiç oynamıyor | Döngü `>= 1` kırpma |
 | Bellek erişimi | Yok (ekran + girdi) | Yok (ekran + girdi) |
-| Dış bağımlılık | — | **Yok** (elle yazılmış Win32 FFI, tek dosya) |
+| Derleme bağımlılıkları | — | PNG için `image` dahil Rust paketleri ve elle yazılmış Win32 bağları |
 
-Doğrulama: orijinal ikili ile **canlı farklılama testleri** — kayıt akışı
-birebir, oynatma akışı birebir (±60 ms zamanlama), derlenen exe birebir.
-Ayrıntılar `PARITY.md` içinde.
+Depodaki örnek kayıtlar TinyTask 1.77 uyumluluğuna dair geçmiş ölçümleri
+korur. Güncel test yöntemi ve sonuçları [10 Aralık raporunda](CHANGES-2026-12-10.md)
+ve [test kılavuzunda](tools/README.md) yer alır.
 
 ## Hızlı başlangıç
 
@@ -40,10 +37,9 @@ cargo build --release
 target\release\rusty-task.exe
 ```
 
-Araç zinciri: Rust 1.100+ (MSVC). Harici crate bağımlılığı **yok** — Win32
-çağrıları elle yazılmış FFI ile yapılır, derleme tamamen çevrimdışı çalışır.
-Tek exe, konsol penceresi açılmaz (Windows subsystem + comctl32 v6 manifestı
-gömülü).
+Kararlı Rust MSVC araç zinciriyle derlenir. Cargo ilk derlemede kilitli
+paket bağımlılıklarını edinir. Windows çalıştırılabilir dosyası VC++ çalışma
+zamanını statik bağlar ve ortak denetimler bildirimini içerir.
 
 - Pencere ekranın ortasında açılır; tek pencere + 6 düğmeli araç çubuğu:
   **Aç**, **Kaydet**, **Kayıt** (kırmızı yuvarlak), **Oynat** (yeşil üçgen),
@@ -54,7 +50,10 @@ gömülü).
 - Oynatmayı **PAUSE** veya **ScrollLock** durdurur.
 - Araç çubuğu kaybolursa **Ctrl+Shift+Alt+S** geri getirir.
 - Ayarlar `target\release\rusty-task.ini` içinde (`[RustyTask]` bölümü,
-  orijinal anahtarlar + `playback_loops`, `continuous_playback`, `sample_ms`).
+  orijinal anahtarlar ile `playback_loops` ve `continuous_playback`).
+  `sample_ms` belirtilirse 1–100 ms arası eski örnekleme modu kullanılır.
+  Bu ayar yoksa Windows girdi kancaları kısa tuş vuruşlarını, tuş tekrarlarını
+  ve fare olaylarını geliş sırasıyla yakalar.
 
 ## Mimari
 
@@ -64,36 +63,37 @@ core/   başsız çekirdek (test edilebilir, Win32'siz)
         recording.rs kayıt tamponu, "durdur tıklaması" kuyruk kırpması
         plan.rs       oynatma planı: hız kuralları, 100x hızlı sıçrama
         settings.rs   hız semantiği, kısayollar, INI modeli
-        ini.rs        [RustyTask] okuma/yazma (atomik kaydetme)
+        ini.rs        [RustyTask] okuma/yazma
         compile.rs    derlenen-exe: gömülü kayıt okuma/yazma (legacy + native)
-app/    Win32 sunum katmanı (sıfır bağımlılık)
+app/    Win32 sunum katmanı
         ffi.rs        elle yazılmış Win32 bildirimleri
         mainwin.rs    pencere, mesaj döngüsü, araç çubuğu, bağlam menüsü
-        recorder.rs   10 ms anket kayıt motoru (ayarlanabilir hassasiyet)
-        player.rs     oynatma motoru: SendInput + QPC zamanlama
+        recorder.rs   girdi kancalarıyla kayıt ve isteğe bağlı eski örnekleme
+        player.rs     mutlak hedef zamanlarla girdi oynatma
         dialogs.rs    dosya seçiciler, sayı istemi, hakkında
         menu.rs       hız/döngü/kısayol/araç çubuğu menüleri
 ```
 
-## Parite kanıtları
+## Geçmiş uyumluluk ölçümleri
 
-Orijinal ikili (sha256 `75e06ac5…`) yerel Ghidra ile tersine mühendislikten
-geçirildi; tüm kurallar `PARITY.md` içinde kayıtlıdır. Doğrulama:
+Tablo, 9 Aralık 2026 tarihli örnekleri ve ölçümleri özetler.
+Orijinal programın davranışı [PARITY.md](PARITY.md) dosyasında açıklanır.
 
 | Test | Sonuç |
 |---|---|
 | `.rec` formatı (20 bayt kayıt, başlık yok, doğrulama kuralları) | birebir |
 | Kayıt farklılaması: orijinal ve port aynı betikli girdiyi kaydetti | 19/19 olay **birebir aynı** (tipler, tuş/tarama kodları, koordinatlar) |
 | Oynatma: port orijinal kaydı oynattı, başka bir örnek kaydetti | 15/15 olay **birebir aynı**, boşluklar ±60 ms |
-| Golden testler (`cargo test`) | 21 test yeşil |
+| Güncel otomatik testler | `cargo test --workspace` |
 
 ## Orijinalden farklı yapılan sağlamlaştırmalar
 
 1. **Unicode yollar** — tüm dosya işlemleri W API ile; ANSI sabit tamponlar yok.
-2. **Atomik kayıt** — `.rec` ve INI temp+rename ile yazılır (orijinal siliyor,
-   sonra yazıyordu → çökme riski).
-3. **Zamanlama** — `QueryPerformanceCounter` + hibrit uyku/spin; `GetTickCount`
-   49.7 gün taşması ve timer-tabanlı sürüklenme yok.
+2. **Kaydetme** sırasında `.rec` ve INI için geçici dosya oluşturulur ve
+   yeniden adlandırılır. Bu işlem başarısızsa doğrudan yazılır ve yazım
+   kesintiye uğrayabilir.
+3. **Zamanlama** için mutlak hedef zamanlar ve yüksek çözünürlüklü zamanlayıcı
+   kullanılır. Normal girdi gönderiminde harcanan süre sonraki olaylara birikmez.
 4. **Arka plan kısayollar** — kısayol ve durdurma tuşları `GetAsyncKeyState`
    ile okunur; pencere odakta değilken de çalışır (orijinal kuyruk durumuna
    bakıyordu ve tuşu kaçırıyordu).
@@ -102,8 +102,15 @@ geçirildi; tüm kurallar `PARITY.md` içinde kayıtlıdır. Doğrulama:
 6. **Tek seferlik tetikleme** — kısayol basılı tutulduğunda sürekli
    toggle yapma hatası (edge-trigger).
 7. **Doğrulama uyarısı** bozuk `.rec` için "yine de yükle" onayı korundu.
-8. **Yapışkan tuş koruması** kayıt/oynatma başında ve hata yollarında.
-9. Yükseltilmiş (admin) hedeflere girdi gönderilemezse net hata raporu.
+8. Kayıt, başlangıçta basılı girdilerin ilk bırakma olaylarını atlar.
+   Oynatma tamamlandığında, durdurulduğunda veya hata verdiğinde kendisinin
+   basılı bıraktığı tuşları ve fare düğmelerini bırakır.
+9. Fare hareketi gönderilemezse oynatıcı hata bildirir. Klavye ve fare düğmesi
+   için kullanılan eski Windows API'leri teslim durumunu bildirmez.
+
+Kısayollar Windows'un ortak tuş durumunu okur. Kaydedilmiş oynatma kısayolu,
+Pause veya Scroll Lock oynatmayı durdurabilir. Pencere odağı, ekran düzeni ve
+Windows zamanlaması gerçek zamanlı oynatmayı etkileyebilir.
 
 ## Advanced mod (görüntü-tabanlı oynatma)
 
@@ -116,15 +123,15 @@ Advanced modda ise oynatma, ekranda bir görselin belirmesini bekler:
 3. Kaydı kaydet → şablon .rec dosyasının yanına xxx.wait00.png olarak
    yazılır.
 4. Oynat → motor ekranı yakalar, şablonu arar (NCC eşleştirme,
-   çok ölçekli arama ~100 ms) ve bulunca bir sonraki adıma geçer.
+   çok ölçekli arama) ve bulunca bir sonraki adıma geçer.
 
 Görsel bulunamazsa zaman aşımına kadar bekler (Vision Timeout menüden
 ayarlanır, varsayılan 8 sn) ve oynatmaya devam eder. Klasik modda aynı
 kayıt sabit sürelerle oynar.
 
 Ekran görüntüsü yakalama GDI BitBlt ile, şablonlar PNG (image kütüphanesi),
-eşleştirme kendi matcher'ımızla (bağımlılık yok, testli). 12 birim testi:
-konum bulma, eşik, zaman aşımı, değişim algılama.
+eşleştirme uygulamanın kendi algoritmasıyla yapılır. Testler konum bulma,
+eşik, zaman aşımı, iptal ve değişim algılamayı kapsar.
 
 ## Tanılama anahtarları
 

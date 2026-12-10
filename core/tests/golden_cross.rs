@@ -148,23 +148,10 @@ fn replay_reproduces_the_original_stream() {
     let pa: Vec<_> = a.iter().map(|e| (e.ty, e.data1, e.data2)).collect();
     let pb: Vec<_> = b.iter().map(|e| (e.ty, e.data1, e.data2)).collect();
     assert_eq!(pa, pb, "replayed input matches the original recording");
-    let a = &replay[..15]; // pacing is measured on the replay's own timeline
-    let gaps: Vec<u32> = (1..15).map(|i| a[i].tick - a[i - 1].tick).collect();
-    let expected = [266, 297, 15, 313, 250, 15, 297, 63, 109, 63, 187, 297, 16, 250];
-    for (i, (got, want)) in gaps.iter().zip(expected).enumerate() {
-        assert!(
-            got.abs_diff(want) < 60,
-            "gap {} drifted: replayed {} ms, recorded {} ms",
-            i,
-            got,
-            want
-        );
-    }
-
     // pacing: every gap of the replay stays within 60 ms of the recorded gap
     for i in 0..a.len() - 1 {
         let recorded = a[i + 1].tick - a[i].tick;
-        let replayed = replay[i + 1].tick - replay[i].tick;
+        let replayed = b[i + 1].tick - b[i].tick;
         assert!(
             replayed.abs_diff(recorded) < 60,
             "gap {} drifted: recorded {} ms, replayed {} ms",

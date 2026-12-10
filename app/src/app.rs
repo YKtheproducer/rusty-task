@@ -78,7 +78,7 @@ pub struct App {
     rec_clock: Option<Qpc>,
     play_clock: Option<Qpc>,
     play_loop: u32,
-    sample_ms: u32,
+    record_stop_hotkey: Option<u32>,
     prev_rec: bool,
     prev_play: bool,
     /// Set when the user minimizes the window from its title bar; system
@@ -105,7 +105,7 @@ impl App {
         };
         let (rec_tx, rec_rx) = mpsc::channel();
         let (play_tx, play_rx) = mpsc::channel();
-        let sample_ms = read_sample_ms(&ini_path);
+        let sample_ms = settings.sample_ms;
         if let Some(p) = &embedded {
             settings.speed = Speed::from_internal(p.speed);
             settings.playback_loops = p.loops.max(1);
@@ -130,7 +130,7 @@ impl App {
             rec_clock: None,
             play_clock: None,
             play_loop: 0,
-            sample_ms,
+            record_stop_hotkey: None,
             prev_rec: false,
             prev_play: false,
             user_minimized: false,
@@ -156,9 +156,7 @@ impl App {
         if self.recorder.is_running() {
             self.recorder.stop();
         }
-        if self.player.is_playing() {
-            self.player.stop();
-        }
+        self.player.shutdown();
     }
 
     pub fn recorder_running(&self) -> bool {
@@ -491,8 +489,13 @@ impl App {
     }
 
     pub fn toggle_record(&mut self) {
+        self.toggle_record_with_hotkey(None);
+    }
+
+    fn toggle_record_with_hotkey(&mut self, hotkey: Option<u32>) {
         match self.state {
             RunState::Recording => {
+                self.record_stop_hotkey = hotkey;
                 self.recorder.stop();
                 self.set_hint("Stopping…");
             }
@@ -501,11 +504,13 @@ impl App {
                 if self.recorder.is_running() {
                     return;
                 }
-                self.rec = Recording::new();
-                self.rec_file = None;
+                if let Err(error) = self.recorder.start(self.rec_tx.clone()) {
+                    dialogs::error(self.hwnd, &error, self.topmost());
+                    return;
+                }
+                self.record_stop_hotkey = None;
                 self.rec_clock = Some(Qpc::new());
                 self.state = RunState::Recording;
-                let _ = self.recorder.start(self.rec_tx.clone());
                 self.set_hint("Recording — hotkey again or toolbar to stop");
             }
         }
@@ -531,6 +536,7 @@ impl App {
                 self.state = RunState::Playing;
                 if let Err(e) = self.player.start(self.rec.clone(), self.settings.clone(), self.play_tx.clone()) {
                     self.state = RunState::Idle;
+                    self.play_clock = None;
                     dialogs::error(self.hwnd, &e, self.topmost());
                 }
             }
@@ -553,7 +559,7 @@ impl App {
         // hotkeys (edge-triggered — the original re-posts while held; we don't)
         let rec_combo = hotkey_combo_down(self.settings.record_key, false);
         if rec_combo && !self.prev_rec {
-            self.toggle_record();
+            self.toggle_record_with_hotkey(Some(self.settings.record_key));
         }
         self.prev_rec = rec_combo;
 
@@ -578,19 +584,20 @@ impl App {
                 RecMsg::Started => {}
                 RecMsg::Stopped(mut rec) => {
                     let own = self.hwnd as usize as u32;
-                    rec.trim_stop_click(own);
-                    rec.duration_ms = self
-                        .rec_clock
-                        .as_ref()
-                        .map(|c| c.ms())
-                        .unwrap_or(0);
+                    if let Some(hotkey) = self.record_stop_hotkey.take() {
+                        rec.trim_stop_hotkey(hotkey);
+                    } else {
+                        rec.trim_stop_click(own);
+                    }
                     self.rec = rec;
+                    self.rec_file = None;
                     self.state = RunState::Idle;
                     self.rec_clock = None;
                     self.set_hint(&format!("Recorded {} events", self.rec.len()));
                 }
                 RecMsg::Failed(e) => {
                     self.state = RunState::Idle;
+                    self.rec_clock = None;
                     dialogs::error(self.hwnd, &e, self.topmost());
                 }
             }
@@ -603,10 +610,19 @@ impl App {
                 PlayMsg::LoopFinished(n) => {
                     self.play_loop = n;
                 }
-                PlayMsg::Stopped | PlayMsg::Finished => {
+                terminal @ (PlayMsg::Stopped | PlayMsg::Finished | PlayMsg::Failed(_)) => {
                     self.state = RunState::Idle;
                     self.play_clock = None;
                     self.play_loop = 0;
+                    match terminal {
+                        PlayMsg::Stopped => self.set_hint("Playback stopped"),
+                        PlayMsg::Finished => self.set_hint("Playback finished"),
+                        PlayMsg::Failed(error) => {
+                            self.set_hint(&error);
+                            dialogs::error(self.hwnd, &error, self.topmost());
+                        }
+                        _ => unreachable!(),
+                    }
                     if self.embedded.is_some() {
                         // compiled-exe mode closes itself when done (parity)
                         unsafe {
@@ -896,19 +912,6 @@ impl App {
     pub fn recording_progress(&self) -> String {
         self.rec.summary()
     }
-}
-
-pub fn read_sample_ms(ini_path: &Path) -> u32 {
-    // optional extension key; default is the original's 10 ms poll
-    let text = std::fs::read_to_string(ini_path).unwrap_or_default();
-    for line in text.lines() {
-        if let Some(v) = line.strip_prefix("sample_ms=") {
-            if let Ok(n) = v.trim().parse::<u32>() {
-                return n.clamp(1, 100);
-            }
-        }
-    }
-    10
 }
 
 fn ensure_ext(path: PathBuf, ext: &str) -> PathBuf {

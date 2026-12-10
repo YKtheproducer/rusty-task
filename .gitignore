@@ -1,5 +1,7 @@
 # Rust build artifacts
 /target
+/target2/
+/tools/__pycache__/
 **/*.rs.bk
 
 # user data written next to the exe at runtime

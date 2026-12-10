@@ -190,7 +190,10 @@ Kapatırken tüm ayarlar yazılır. `bash` yok; INI okuma/yazma Win32 `GetPrivat
 | app recorder | planlandı | 10 ms anket (parite) + yüksek hassasiyet modu |
 | app player | planlandı | SendInput + hassas zamanlayıcı |
 
-## 11. Bilerek yapılacak sağlamlaştırmalar ("daha hatasız")
+Bu bölüm ve 9 Aralık 2026 ölçümleri tarihsel başvurudur. Güncel değişiklikler
+ve doğrulama sonuçları [10 Aralık raporunda](CHANGES-2026-12-10.md) yer alır.
+
+## 11. İlk sürüm için planlanan sağlamlaştırmalar ("daha hatasız")
 
 1. Unicode/wide dosya yolları (orijinal ANSI `*A` API'leri).
 2. Zamanlama: `QueryPerformanceCounter` + elit timer bekleme (GetTickCount 49.7 gün taşması yok).
@@ -204,7 +207,7 @@ Kapatırken tüm ayarlar yazılır. `bash` yok; INI okuma/yazma Win32 `GetPrivat
 9. Oynatma sonu/yeni oynatma arasında "yapışkan tuş" koruması (başlat/bitir temizliği + hata yolu).
 10. Yapılandırma yazımı atomik; bozuk INI'de varsayılanlara düşüş.
 
-## 11.1 Doğrulama sonuçları (2026-12-09)
+## 11.1 Geçmiş doğrulama sonuçları (2026-12-09)
 
 | Doğrulama | Yöntem | Sonuç |
 |---|---|---|
@@ -261,6 +264,6 @@ Kapatırken tüm ayarlar yazılır. `bash` yok; INI okuma/yazma Win32 `GetPrivat
 ## 12. Lisans / atıf
 
 Orijinal: TinyTask 1.77 — "Copyright © 2019, All Rights Reserved" (ücretsiz yazılım).
-Port: Rust ile yeniden yazım; **karakteristik uyumlu** (rec biçimi ve davranış birebir).
+Port, TinyTask 1.77 kayıt biçimiyle uyumlu bir Rust uygulamasıdır.
 Orijinal ikili hiçbir şekilde dağıtılmaz; yalnızca yerelde analiz edildi. Rust kodunun lisansı
 kullanıcıya aittir; öneri: MIT VEYA ISC + üstteki atıf notu.

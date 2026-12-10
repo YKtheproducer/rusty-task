@@ -80,6 +80,53 @@ impl Recording {
         }
     }
 
+    /// Remove the recorded stop-hotkey downs from the recent input suffix.
+    /// A modifier held earlier remains part of the recording.
+    pub fn trim_stop_hotkey(&mut self, hotkey: u32) {
+        let trigger = match hotkey {
+            0 => 0x52, // Ctrl+Shift+Alt+R
+            1 => 0x2C, // Print Screen
+            8 => 0x77, // F8
+            12 => 0x7B, // F12
+            _ => return,
+        };
+        let oldest = self.duration_ms.saturating_sub(250);
+        let Some(trigger_index) = self.events.iter().rposition(|event| {
+            event.tick >= oldest && event.ty == ty::KEY_DOWN && event.vk() == trigger
+        }) else {
+            return;
+        };
+
+        // Collect the trigger and nearby, contiguous modifier downs. A pause
+        // or any unrelated input marks the start of a separate gesture.
+        let mut removed = [false; 256];
+        removed[trigger as usize] = true;
+        let mut from = trigger_index;
+        if hotkey == 0 {
+            let earliest = self.events[trigger_index].tick.saturating_sub(100);
+            for (index, event) in self.events[..trigger_index].iter().enumerate().rev() {
+                let vk = event.vk() as usize;
+                if event.ty != ty::KEY_DOWN || event.tick < earliest
+                    || !matches!(vk, 0x10..=0x12 | 0xA0..=0xA5) || removed[vk]
+                {
+                    break;
+                }
+                removed[vk] = true;
+                from = index;
+            }
+        }
+        self.events.drain(from..=trigger_index);
+        let mut index = from;
+        self.events.retain(|event| {
+            if index > 0 {
+                index -= 1;
+                return true;
+            }
+            let vk = event.vk() as usize;
+            event.ty != ty::KEY_UP || !std::mem::take(&mut removed[vk])
+        });
+    }
+
     pub fn file_name(&self) -> String {
         self.title.rsplit(['\\', '/']).next().unwrap_or("").to_string()
     }

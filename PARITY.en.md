@@ -188,6 +188,10 @@ All settings are written on close. INI read/write goes through the Win32
   custom/default toolbar, website, about. The custom-speed and loop prompts are
   read through a STATIC edit injected into a MessageBox.
 
+The original behavior and the December 9, 2026 verification below are
+historical reference. The [December 10 report](CHANGES-2026-12-10.md)
+records the current changes and verification.
+
 ## 10. Compatibility ledger (port tracking)
 
 | Module | Status | Note |
@@ -199,7 +203,7 @@ All settings are written on close. INI read/write goes through the Win32
 | core/plan.rs | done | speed rules, 100x burst plan |
 | core/compile.rs | done | markers, append, embed read |
 | app (window/toolbar/menus) | done | Win32 port |
-| app recorder | done | 10 ms poll (parity) + `sample_ms` precision setting |
+| app recorder | done | Windows input hooks by default, legacy polling with explicit `sample_ms` |
 | app player | done | SendInput + precise pacing |
 
 ## 11. Deliberate robustness improvements ("more error-free")
@@ -209,14 +213,14 @@ All settings are written on close. INI read/write goes through the Win32
    `GetTickCount` wrap).
 3. Atomic writes (temp + rename) — the original deleted then wrote files.
 4. Loop marker clamped to >= 1 (the embed mode's "never plays" bug).
-5. Shorter default poll interval available (`sample_ms`) to stop missing key taps.
+5. Windows input hooks capture short taps and their order. Explicit `sample_ms` selects legacy polling.
 6. Correct multi-monitor/virtual-screen mapping, high-DPI awareness.
 7. Buffer/bounds checks (255-byte fixed buffers removed).
-8. Clear error reporting when input cannot be delivered (elevated targets).
+8. Failed mouse movement injection reports an error.
 9. Stuck-key protection between playback end and a new playback.
 10. Atomic settings writes; fall back to defaults on a corrupt INI.
 
-## 11.1 Verification results (2026-12-09)
+## 11.1 Historical verification results (2026-12-09)
 
 | Verification | Method | Result |
 |---|---|---|

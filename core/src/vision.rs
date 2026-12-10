@@ -147,6 +147,16 @@ pub fn find_template(
     region: Option<Rect>,
     threshold: f32,
 ) -> Option<Match> {
+    find_template_while(screen, template, region, threshold, || true)
+}
+
+fn find_template_while(
+    screen: &GrayFrame,
+    template: &Template,
+    region: Option<Rect>,
+    threshold: f32,
+    keep_searching: impl Fn() -> bool,
+) -> Option<Match> {
     if template.frame.width == 0 || template.frame.height == 0 {
         return None;
     }
@@ -160,15 +170,18 @@ pub fn find_template(
     // clip the region to the screen
     let rx = region.x.max(0);
     let ry = region.y.max(0);
-    let rw = (region.w - (rx - region.x)).min(screen.width as i32 - rx).max(0);
-    let rh = (region.h - (ry - region.y)).min(screen.height as i32 - ry).max(0);
+    let rw = region.x.saturating_add(region.w).min(screen.width as i32).saturating_sub(rx).max(0);
+    let rh = region.y.saturating_add(region.h).min(screen.height as i32).saturating_sub(ry).max(0);
     if rw < template.frame.width as i32 || rh < template.frame.height as i32 {
         return None;
     }
 
     // coarse pass (8x) with squared-difference early exit to find candidates
     let coarse = 8u32;
-    let screen_c = screen.crop(rx as u32, ry as u32, rw as u32, rh as u32).downscale(coarse);
+    let cropped = (rx != 0 || ry != 0 || rw as u32 != screen.width || rh as u32 != screen.height)
+        .then(|| screen.crop(rx as u32, ry as u32, rw as u32, rh as u32));
+    let search = cropped.as_ref().unwrap_or(screen);
+    let screen_c = search.downscale(coarse);
     let tmpl_c = template.frame.downscale(coarse);
     if screen_c.width < tmpl_c.width || screen_c.height < tmpl_c.height {
         return find_template_exact(
@@ -179,6 +192,7 @@ pub fn find_template(
             rw as u32,
             rh as u32,
             threshold,
+            keep_searching,
         );
     }
 
@@ -188,6 +202,9 @@ pub fn find_template(
     let mut best: Vec<(u32, u32, u64)> = Vec::new();
     let mut worst_best: u64 = u64::MAX;
     for cy in 0..=max_y {
+        if !keep_searching() {
+            return None;
+        }
         for cx in 0..=max_x {
             let ssd = ssd_early(&screen_c, &tmpl_c, cx, cy, worst_best);
             let Some(ssd) = ssd else { continue };
@@ -215,25 +232,36 @@ pub fn find_template(
     // far too slow for a 60 ms polling loop.
     let screen_half = screen.downscale(2);
     let tmpl_half = template.frame.downscale(2);
+    let rx = rx as u32;
+    let ry = ry as u32;
+    let last_x = rx + rw as u32 - template.frame.width;
+    let last_y = ry + rh as u32 - template.frame.height;
     let mut best: Option<Match> = None;
     for &(ox, oy) in &candidates {
-        let sx0 = rx as u32 + ox;
-        let sy0 = ry as u32 + oy;
+        let sx0 = rx + ox;
+        let sy0 = ry + oy;
         let span = coarse / 2 + 2;
-        let hmin_x = (sx0 / 2).saturating_sub(span);
-        let hmin_y = (sy0 / 2).saturating_sub(span);
+        // Keep the half-resolution grid aligned to the screen. Include the
+        // nearest cell on either side of the ROI for odd pixel origins.
+        let hmin_x = (sx0 / 2).saturating_sub(span).max(rx / 2);
+        let hmin_y = (sy0 / 2).saturating_sub(span).max(ry / 2);
         let hmax_x = ((sx0 + template.frame.width + span * 2) / 2)
+            .min(last_x.div_ceil(2))
             .min(screen_half.width.saturating_sub(tmpl_half.width));
         let hmax_y = ((sy0 + template.frame.height + span * 2) / 2)
+            .min(last_y.div_ceil(2))
             .min(screen_half.height.saturating_sub(tmpl_half.height));
         let mut best_half: Option<Match> = None;
         for fy in hmin_y..=hmax_y {
+            if !keep_searching() {
+                return None;
+            }
             for fx in hmin_x..=hmax_x {
                 if let Some(score) = ncc_at(&screen_half, &tmpl_half, fx, fy) {
                     if best_half.map(|b| score > b.score).unwrap_or(true) {
                         best_half = Some(Match {
-                            x: rx + (fx * 2) as i32,
-                            y: ry + (fy * 2) as i32,
+                            x: (fx * 2) as i32,
+                            y: (fy * 2) as i32,
                             score,
                         });
                     }
@@ -242,17 +270,20 @@ pub fn find_template(
         }
         let Some(cand) = best_half else { continue };
         // full-resolution polish in a small window around the half-res hit
-        let pmin_x = (cand.x as u32).saturating_sub(1);
-        let pmin_y = (cand.y as u32).saturating_sub(1);
-        let pmax_x = (cand.x as u32 + 1).min(screen.width - template.frame.width);
-        let pmax_y = (cand.y as u32 + 1).min(screen.height - template.frame.height);
+        let pmin_x = (cand.x as u32).saturating_sub(1).max(rx);
+        let pmin_y = (cand.y as u32).saturating_sub(1).max(ry);
+        let pmax_x = (cand.x as u32 + 1).min(last_x);
+        let pmax_y = (cand.y as u32 + 1).min(last_y);
         for fy in pmin_y..=pmax_y {
+            if !keep_searching() {
+                return None;
+            }
             for fx in pmin_x..=pmax_x {
                 if let Some(score) = ncc_at(screen, &template.frame, fx, fy) {
                     if best.map(|b| score > b.score).unwrap_or(true) {
                         best = Some(Match {
-                            x: rx + fx as i32,
-                            y: ry + fy as i32,
+                            x: fx as i32,
+                            y: fy as i32,
                             score,
                         });
                     }
@@ -272,11 +303,15 @@ fn find_template_exact(
     rw: u32,
     rh: u32,
     threshold: f32,
+    keep_searching: impl Fn() -> bool,
 ) -> Option<Match> {
     let max_x = (rx + rw).saturating_sub(template.frame.width);
     let max_y = (ry + rh).saturating_sub(template.frame.height);
     let mut best: Option<Match> = None;
     for y in ry..=max_y {
+        if !keep_searching() {
+            return None;
+        }
         for x in rx..=max_x {
             if let Some(score) = ncc_at(screen, &template.frame, x, y) {
                 if best.map(|b| score > b.score).unwrap_or(true) {
@@ -401,43 +436,83 @@ pub fn wait_for<S: ScreenSource>(
     target: &WaitTarget,
     opts: &WaitOptions,
 ) -> WaitOutcome {
+    let wait = |duration| {
+        if duration != Duration::ZERO {
+            std::thread::sleep(duration);
+        }
+        true
+    };
+    match target {
+        WaitTarget::Appear(template) => wait_for_appearance(source, template, opts, wait),
+        WaitTarget::Change(reference) => poll_for(source, opts, &wait, |frame| {
+            let region = opts.region.unwrap_or(Rect {
+                x: 0,
+                y: 0,
+                w: frame.width as i32,
+                h: frame.height as i32,
+            });
+            let rx = region.x.max(0) as u32;
+            let ry = region.y.max(0) as u32;
+            let rw = (region.w as u32).min(frame.width.saturating_sub(rx));
+            let rh = (region.h as u32).min(frame.height.saturating_sub(ry));
+            let cropped = frame.crop(rx, ry, rw, rh);
+            let reference_cropped = reference.crop(rx, ry, rw, rh);
+            (cropped.mad(&reference_cropped) > 3.0).then_some(WaitOutcome::Changed)
+        }),
+    }
+    .expect("non-cancellable wait returned early")
+}
+
+/// Wait for a borrowed template. The wait callback returns false when cancelled
+/// and is called with zero duration to check cancellation during matching.
+pub fn wait_for_appearance<S: ScreenSource>(
+    source: &mut S,
+    template: &Template,
+    opts: &WaitOptions,
+    wait: impl Fn(Duration) -> bool,
+) -> Option<WaitOutcome> {
+    poll_for(source, opts, &wait, |frame| {
+        find_template_while(frame, template, opts.region, opts.threshold, || wait(Duration::ZERO))
+            .map(WaitOutcome::Found)
+    })
+}
+
+fn poll_for<S: ScreenSource>(
+    source: &mut S,
+    opts: &WaitOptions,
+    wait: &impl Fn(Duration) -> bool,
+    evaluate: impl Fn(&GrayFrame) -> Option<WaitOutcome>,
+) -> Option<WaitOutcome> {
     let start = Instant::now();
-    let mut polls: u32 = 0;
+    let timeout = Duration::from_millis(opts.timeout_ms);
+    let interval = Duration::from_millis(opts.interval_ms);
+    let mut polls = 0u32;
     loop {
+        if !wait(Duration::ZERO) {
+            return None;
+        }
         let frame = source.grab();
-        polls += 1;
-        match target {
-            WaitTarget::Appear(t) => {
-                if let Some(m) = find_template(&frame, t, opts.region, opts.threshold) {
-                    return WaitOutcome::Found(m);
-                }
-            }
-            WaitTarget::Change(reference) => {
-                let region = opts.region.unwrap_or(Rect {
-                    x: 0,
-                    y: 0,
-                    w: frame.width as i32,
-                    h: frame.height as i32,
-                });
-                let rx = region.x.max(0) as u32;
-                let ry = region.y.max(0) as u32;
-                let rw = (region.w as u32).min(frame.width.saturating_sub(rx));
-                let rh = (region.h as u32).min(frame.height.saturating_sub(ry));
-                let cropped = frame.crop(rx, ry, rw, rh);
-                let reference_cropped = reference.crop(rx, ry, rw, rh);
-                if cropped.mad(&reference_cropped) > 3.0 {
-                    return WaitOutcome::Changed;
-                }
-            }
+        polls = polls.saturating_add(1);
+        if !wait(Duration::ZERO) {
+            return None;
+        }
+        let outcome = evaluate(&frame);
+        if !wait(Duration::ZERO) {
+            return None;
+        }
+        if outcome.is_some() {
+            return outcome;
         }
         let elapsed = start.elapsed();
-        if elapsed >= Duration::from_millis(opts.timeout_ms) {
-            return WaitOutcome::Timeout {
+        if elapsed >= timeout {
+            return Some(WaitOutcome::Timeout {
                 elapsed_ms: elapsed.as_millis() as u64,
                 polls,
-            };
+            });
         }
-        std::thread::sleep(Duration::from_millis(opts.interval_ms));
+        if !wait(interval.min(timeout - elapsed)) {
+            return None;
+        }
     }
 }
 
@@ -508,6 +583,30 @@ mod tests {
         // a region that excludes the patch must not match
         let region = Rect { x: 0, y: 0, w: 100, h: 50 };
         assert!(find_template(&screen, &tmpl, Some(region), 0.9).is_none());
+    }
+
+    #[test]
+    fn offset_region_reports_screen_coordinates() {
+        let screen = scene(320, 200, (120, 60, 48, 32, 200));
+        let template = template_at(&screen, 120, 60, 48, 32, "patch");
+        let region = Rect { x: 91, y: 33, w: 95, h: 80 };
+        let found = find_template(&screen, &template, Some(region), 0.9).unwrap();
+        assert_eq!((found.x, found.y), (120, 60));
+    }
+
+    #[test]
+    fn visual_wait_cancels_during_the_search() {
+        let frame = scene(320, 200, (120, 60, 48, 32, 200));
+        let template = template_at(&frame, 120, 60, 48, 32, "patch");
+        let mut source = MockSource::new(vec![frame.clone(), frame]);
+        let checks = std::cell::Cell::new(0);
+        let result = wait_for_appearance(&mut source, &template, &WaitOptions::default(), |delay| {
+            assert!(delay.is_zero(), "cancel before another poll");
+            checks.set(checks.get() + 1);
+            checks.get() < 3
+        });
+        assert!(result.is_none());
+        assert_eq!(source.idx, 1);
     }
 
     #[test]

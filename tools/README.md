@@ -1,24 +1,38 @@
-# Parite doğrulama araçları
+# Windows canlı makro testleri
 
-Bu betikler portu **çalışan orijinal programın yanında** sınar: aynı betikli
-girdi iki uygulamada da kaydedilir ve olay akışları karşılaştırılır.
+Testler Rusty Task'ın kaydetme, oynatma ve bağımsız EXE oynatma yollarını
+sırayla çalıştırır. Windows'ta kilidi açık ve odak alabilen bir masaüstü
+ile `tkinter` içeren Python 3.10 veya üzeri gerekir. Betikler girdi
+gönderirken kendi test pencerelerinin odakta olduğunu ve fare
+koordinatlarını kapladığını denetler.
 
-```bat
-cd C:\Users\Kaganpcc\Projects\tinytask-rs
+```powershell
 cargo build --release
-python tools\run_parity_suite.py
+python tools/run_parity_suite.py --repeat 3 --artifact-dir target/parity-artifacts
 ```
 
-| Betik | Ne yapar |
+| Kontrol | Karşılaştırma |
 |---|---|
-| `recorder_parity.py` | Orijinal TinyTask 1.77 (Downloads altındaki kopya) ile port aynı girdiyi kaydeder; olay akışlarını karşılaştırır. |
-| `player_parity.py` | Port orijinal `sample1.rec` kaydını oynatır; başka bir port örneği (başsız) oynatmayı kaydeder; akış + zamanlama farklarını ölçer. |
-| `compiled_exe_parity.py` | Port bir kaydı bağımsız exe'ye derler (`--compile`), onu çalıştırır (gizli pencere, otomatik oynatma, kendi kapanma) ve oynatmayı kaydederek doğrular. |
+| Kayıt | Betiğin gönderdiği kısa tuş vuruşu, sağ ve sol Ctrl tuşları, aynı koordinat toplamına sahip fare hareketleri, 256 piksellik hareket ve tıklama |
+| Normal oynatma | TinyTask 1.77 ile önceden kaydedilen örneğin olay sırası, olaylar arasındaki süre ve toplam süre |
+| Derlenen EXE oynatma | Aynı olay ve süre kontrolleri, pencerenin gizli kalması, otomatik oynatma ve işlemin kapanması |
 
-Çıktılar `%TEMP%\tt-parity-*` altına yazılır; golden girdi olarak
-`core/tests/golden/sample1.rec` (orijinal program tarafından kaydedilmiş)
-kullanılır.
+Varsayılan örnekteki dört eski kayıt durdurma olayı doğrulanarak oynatma
+girdisinden çıkarılır. Bu iki oynatma kontrolü depodaki orijinal
+`sample1.rec` dosyasını kullanır. TinyTask 1.77'nin kendisini çalıştırmaz.
 
-Not: Betikler pencereleri `PostMessage` ile sürer ve modern dosya
-iletişim kutusunu klavye/koordinat ile kullanır; ekranı kaplayan başka
-pencereler (tam ekran terminal vb.) betiği etkileyebilir.
+- `--port` farklı bir Rusty Task EXE dosyası, `--golden` farklı bir oynatma
+  kaydı seçer. Özel kayıt için test penceresi üzerinde güvenle uygulanabilecek
+  girdiler kullanılır.
+- `--timeout` kontrol başına üst süredir. Varsayılan 30 saniyedir. Windows
+  Job Object, zaman aşımında test işlemini ve başlattığı alt işlemleri
+  sonlandırır.
+- `--max-gap-drift-ms` her olay aralığı ve toplam süre için toleranstır.
+  Varsayılan 60 ms'dir.
+- `--artifact-dir` her kontrolün dosyalarını ve günlüklerini eşsiz bir
+  dizinde saklar. Bu seçenek olmadan geçici dizin normal kapanışta kaldırılır.
+
+Çıkış kodu 0 tüm kontrollerin geçtiğini, 1 en az bir kontrolün
+başarısız olduğunu, 2 ise hiçbir başarısızlık görülmeden en az bir
+kontrolün atlandığını gösterir. Masaüstü gerektirmeyen betik testleri
+`python -m unittest discover -s tools -p "test_*.py"` ile çalışır.

@@ -55,6 +55,9 @@ pub fn load_from_text(text: &str) -> Settings {
     s.playback_loops = loops.max(0) as u32;
     s.continuous_playback = get_int(&pairs, "continuous_playback", 0) != 0;
     s.keep_visible = get_int(&pairs, "keep_visible", 1) != 0;
+    s.sample_ms = get(&pairs, "sample_ms")
+        .and_then(|value| value.parse::<u32>().ok())
+        .map(|value| value.clamp(1, 100));
     s.mode = match get_int(&pairs, "mode", 0) {
         1 => crate::settings::PlaybackMode::Advanced,
         _ => crate::settings::PlaybackMode::Classic,
@@ -95,6 +98,9 @@ pub fn render(s: &Settings) -> String {
         u8::from(s.continuous_playback)
     ));
     out.push_str(&format!("keep_visible={}\n", u8::from(s.keep_visible)));
+    if let Some(sample_ms) = s.sample_ms {
+        out.push_str(&format!("sample_ms={sample_ms}\n"));
+    }
     out.push_str(&format!("mode={}\n", match s.mode {
         crate::settings::PlaybackMode::Advanced => 1,
         crate::settings::PlaybackMode::Classic => 0,

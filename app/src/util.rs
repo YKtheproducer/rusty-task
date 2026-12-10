@@ -4,6 +4,7 @@ use std::ffi::c_int;
 use std::ffi::{OsString, OsStr};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::ffi::*;
 
@@ -57,50 +58,48 @@ impl Qpc {
         let delta_ms = (now - self.start).saturating_mul(1000) / self.freq.max(1);
         (delta_ms & 0xFFFF_FFFF) as u32
     }
+}
 
-    /// Wait at least `ms` milliseconds.
-    ///
-    /// Long waits use a kernel waitable timer (precise, zero CPU burn);
-    /// short waits spin, which is cheaper than any kernel transition.
-    pub fn wait_ms(&self, ms: u32) {
-        if ms == 0 {
-            return;
-        }
-        if ms >= 8 {
-            unsafe {
-                let h = CreateWaitableTimerW(std::ptr::null(), FALSE, std::ptr::null());
-                if !h.is_null() {
-                    let due = -((ms as i64) * 10_000); // 100ns units, relative
-                    if SetWaitableTimer(h, &due, 0, std::ptr::null(), std::ptr::null(), FALSE) != 0 {
-                        WaitForSingleObject(h, 0xFFFF_FFFF);
-                    }
-                    CancelWaitableTimer(h);
-                    CloseHandle(h);
-                    return;
-                }
-            }
-        }
-        let start = self.now_raw();
-        let target = start + (ms as i64) * self.freq.max(1) / 1000;
-        if ms >= 4 {
-            unsafe { Sleep(ms.saturating_sub(2)) };
-        }
-        while self.now_raw() < target {
-            std::hint::spin_loop();
-        }
+/// A reusable high-resolution timer for the playback worker.
+pub struct PlaybackTimer(HANDLE);
+
+impl PlaybackTimer {
+    pub fn new() -> Self {
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_MODIFY_STATE | SYNCHRONIZE,
+            )
+        };
+        Self(handle)
     }
 
-    fn now_raw(&self) -> i64 {
-        let mut now = 0i64;
-        unsafe {
-            QueryPerformanceCounter(&mut now);
+    pub fn wait(&self, duration: Duration) {
+        if duration.is_zero() {
+            return;
         }
-        now
+        let due = -(duration.as_nanos().div_ceil(100).min(i64::MAX as u128) as i64);
+        if !self.0.is_null() {
+            let elapsed = unsafe {
+                SetWaitableTimer(self.0, &due, 0, std::ptr::null(), std::ptr::null(), FALSE) != 0
+                    && WaitForSingleObject(self.0, INFINITE) == WAIT_OBJECT_0
+            };
+            if elapsed {
+                return;
+            }
+        }
+        std::thread::sleep(duration);
     }
 }
 
-pub fn sleep_ms(ms: u32) {
-    unsafe { Sleep(ms) };
+impl Drop for PlaybackTimer {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
 }
 
 // ---------------------------------------------------------------- input helpers
@@ -114,29 +113,13 @@ pub fn static_key_down(vk: u32) -> bool {
     (unsafe { GetKeyState(vk as c_int) } as i16 & 0x8000u16 as i16) != 0
 }
 
-pub fn virtual_key_name(vk: u32) -> String {
-    match vk {
-        0x41..=0x5A => ((vk as u8) as char).to_string(),
-        0x30..=0x39 => format!("{}", vk - 0x30),
-        0x70..=0x7B => format!("F{}", vk - 0x6F),
-        0x10 => "Shift".into(),
-        0x11 => "Ctrl".into(),
-        0x12 => "Alt".into(),
-        0x13 => "Pause".into(),
-        0x2C => "PrtSc".into(),
-        0x91 => "ScrLk".into(),
-        _ => format!("0x{:02X}", vk),
-    }
-}
-
-/// SendInput-based key event (same flags as the original keybd_event, but
-/// without the legacy API's quirks).
+/// Inject a Win32 virtual key while preserving the recording's scan code.
 pub fn send_key(vk: u32, scan: u32, up: bool) {
     let mut flags = 0u32;
     if up {
         flags |= KEYEVENTF_KEYUP;
     }
-    let is_ext = (0x21..=0x2E).contains(&vk) || matches!(vk, 0x11 | 0x5B | 0x5C | 0x5D);
+    let is_ext = (0x21..=0x2E).contains(&vk) || matches!(vk, 0x11 | 0x5B..=0x5D | 0xA3 | 0xA5);
     if is_ext {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
@@ -147,27 +130,60 @@ pub fn send_key(vk: u32, scan: u32, up: bool) {
     }
 }
 
-pub fn send_mouse_move(x: i32, y: i32) {
-    let cx = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as i64;
-    let cy = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as i64;
+pub fn send_mouse_move(x: i32, y: i32) -> std::io::Result<()> {
+    let (left, top, width, height) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
     let input = INPUT {
         kind: INPUT_MOUSE,
         data: InputData {
             mi: MOUSEINPUT {
-                dx: ((x as i64 * 0xFFFF) / cx) as LONG,
-                dy: ((y as i64 * 0xFFFF) / cy) as LONG,
+                dx: absolute_position(x, left, width),
+                dy: absolute_position(y, top, height),
                 mouseData: 0,
-                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
     };
-    unsafe {
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as c_int);
+    if unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as c_int) } == 1 {
+        Ok(())
+    } else {
+        // SendInput can reject delivery without setting a meaningful last error.
+        Err(std::io::Error::other("Windows rejected the injected input"))
     }
-    unsafe {
-        SetCursorPos(x, y);
+}
+
+fn absolute_position(coordinate: i32, origin: i32, size: i32) -> i32 {
+    let size = i64::from(size.max(1));
+    let offset = (i64::from(coordinate) - i64::from(origin)).clamp(0, size - 1);
+    // Round up to the first 16-bit value Win32 maps back to this pixel.
+    ((offset * 65_536 + size - 1) / size).min(65_535) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::absolute_position;
+
+    #[test]
+    fn absolute_position_round_trips_pixels_across_a_negative_origin() {
+        let origin = -1920;
+        let size = 4480;
+        for offset in 0..size {
+            let normalized = absolute_position(origin + offset, origin, size);
+            assert_eq!(normalized * size / 65_536, offset);
+        }
+        assert_eq!(absolute_position(i32::MIN, origin, size), 0);
+        assert_eq!(
+            absolute_position(i32::MAX, origin, size),
+            absolute_position(origin + size - 1, origin, size)
+        );
     }
 }
 

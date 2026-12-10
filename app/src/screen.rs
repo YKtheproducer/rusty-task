@@ -31,6 +31,9 @@ impl ScreenGrabber {
 
     /// Capture the whole virtual screen as a grayscale frame.
     pub fn grab(&self) -> Option<GrayFrame> {
+        if self.width <= 0 || self.height <= 0 {
+            return None;
+        }
         unsafe {
             let screen_dc = GetDC(std::ptr::null_mut());
             if screen_dc.is_null() {
@@ -48,7 +51,7 @@ impl ScreenGrabber {
                 return None;
             }
             let old = SelectObject(mem_dc, bmp);
-            BitBlt(
+            let copied = BitBlt(
                 mem_dc,
                 0,
                 0,
@@ -59,6 +62,14 @@ impl ScreenGrabber {
                 self.origin_y,
                 0x00CC0020, // SRCCOPY
             );
+            // GetDIBits requires the bitmap to be deselected from the DC.
+            SelectObject(mem_dc, old);
+            if copied == FALSE {
+                DeleteObject(bmp);
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return None;
+            }
 
             let mut info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER_FFI {
@@ -87,11 +98,10 @@ impl ScreenGrabber {
                 &mut info.bmiHeader,
                 0,
             );
-            SelectObject(mem_dc, old);
             DeleteObject(bmp);
             DeleteDC(mem_dc);
             ReleaseDC(std::ptr::null_mut(), screen_dc);
-            if lines == 0 {
+            if lines != self.height {
                 return None;
             }
             Some(GrayFrame::from_bgra(&buf, self.width as u32, self.height as u32))
@@ -128,7 +138,7 @@ impl rusty_core::vision::ScreenSource for DesktopSource {
     fn grab(&mut self) -> GrayFrame {
         self.grabber
             .grab()
-            .unwrap_or_else(|| GrayFrame::new(1, 1, vec![0]))
+            .unwrap_or_else(|| GrayFrame::new(0, 0, Vec::new()))
     }
 }
 

@@ -288,9 +288,31 @@ fn ini_round_trip_and_original_compat() {
     assert_eq!(d.speed, Speed::Normal);
     assert_eq!(d.speed_custom, 8);
     assert_eq!(d.toolbar_padding, 5);
+    assert_eq!(d.sample_ms, None);
     // render/load stability for our extensions
     let mut s2 = Settings::default();
     s2.playback_loops = 3;
     s2.continuous_playback = true;
+    s2.sample_ms = Some(10);
     assert_eq!(load_from_text(&render(&s2)), s2);
+}
+
+#[test]
+fn recording_stop_shortcut_removes_its_releases_and_keeps_unrelated_input() {
+    let mut rec = Recording::new();
+    rec.duration_ms = 300;
+    rec.events = vec![
+        Event::key(0xA2, 0x1D, true, 20, 0), // independently held Ctrl
+        Event::new(ty::MOUSE_MOVE, 20, 30, 60, 0),
+        Event::key(0xA1, 0x36, true, 200, 0),
+        Event::key(0xA4, 0x38, true, 220, 0),
+        Event::key(0x52, 0x13, true, 240, 0),
+        Event::new(ty::MOUSE_MOVE, 21, 31, 260, 0),
+        Event::key(0x52, 0x13, false, 270, 0),
+        Event::key(0xA4, 0x38, false, 280, 0),
+        Event::key(0xA2, 0x1D, false, 290, 0),
+    ];
+    let expected = [rec.events[0], rec.events[1], rec.events[5], rec.events[8]];
+    rec.trim_stop_hotkey(0);
+    assert_eq!(rec.events, expected);
 }

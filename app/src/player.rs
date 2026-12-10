@@ -1,315 +1,440 @@
-//! Playback engine: executes the core `PlaybackPlan` with precise pacing,
-//! the original's stop keys (PAUSE / ScrollLock), key cleanup and looping
-//! (PARITY.md Â§5).
-use std::ffi::c_int;
-
+//! Playback engine for the core schedule and visual waits.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use rusty_core::event::EventType;
-use rusty_core::plan::{build_plan, PlanStep, StepAction};
+use rusty_core::event::{ty, Event, EventType};
+use rusty_core::plan::{build_plan, end_delay_ms, PlanStep, StepAction};
 use rusty_core::recording::Recording;
 use rusty_core::settings::{PlaybackMode, Settings};
+use rusty_core::vision::{wait_for_appearance, WaitOptions, WaitOutcome};
 
 use crate::ffi::*;
+use crate::screen::DesktopSource;
 use crate::util::*;
 
+#[derive(Debug)]
 pub enum PlayMsg {
     Started,
     LoopFinished(u32),
     Finished,
     Stopped,
+    Failed(String),
 }
 
 pub struct Player {
-    playing: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Player {
     pub fn new() -> Self {
         Self {
-            playing: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(false)),
-            thread: Mutex::new(None),
+            worker: Mutex::new(None),
         }
     }
 
     pub fn is_playing(&self) -> bool {
-        self.playing.load(Ordering::SeqCst)
+        self.worker
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
     }
 
-    /// Same clean-state prologue as the recorder (PARITY.md Â§4.5).
-    fn prepare_clean_state() {
-        send_mouse_button(false, false);
-        for vk in 0..0x100u32 {
-            if vk == 0x14 || vk == 0x90 || vk == 0x91 {
-                continue;
-            }
-            if async_key_down(vk) || static_key_down(vk) {
-                let scan = unsafe { MapVirtualKeyW(vk, 0) };
-                send_key(vk, scan, true);
-            }
-        }
-        let zeros = [0u8; 256];
-        unsafe {
-            SetKeyboardState(zeros.as_ptr());
-        }
-        for vk in 0..0xFFu32 {
-            let _ = unsafe { GetAsyncKeyState(vk as c_int) };
-        }
-        if unsafe { GetKeyState(VK_SCROLL) } & 0x0001 != 0 {
-            let scan = unsafe { MapVirtualKeyW(VK_SCROLL as UINT, 0) };
-            send_key(VK_SCROLL as u32, scan, false);
-            send_key(VK_SCROLL as u32, scan, true);
-        }
-    }
-
-    fn should_stop(stop: &AtomicBool) -> bool {
-        if stop.load(Ordering::SeqCst) {
-            return true;
-        }
-        // Physical key state works from any thread (the original read the
-        // queue state, which only worked while its window had focus).
-        async_key_down(VK_PAUSE as u32) || async_key_down(VK_SCROLL as u32)
-    }
-
-    pub fn start(&self, rec: Recording, settings: Settings, tx: mpsc::Sender<PlayMsg>) -> Result<(), String> {
-        if self.is_playing() {
-            return Err("already playing".into());
-        }
+    pub fn start(
+        &self,
+        rec: Recording,
+        settings: Settings,
+        tx: mpsc::Sender<PlayMsg>,
+    ) -> Result<(), String> {
         if rec.is_empty() {
             return Err("nothing recorded".into());
         }
-        self.stop.store(false, Ordering::SeqCst);
-        let playing = self.playing.clone();
-        let stop = self.stop.clone();
+        self.start_worker(tx, move |stop, tx| run(&rec, &settings, stop, tx))
+    }
 
-        let handle = thread::spawn(move || {
-            Self::prepare_clean_state();
-            sleep_ms(1);
+    fn start_worker(
+        &self,
+        tx: mpsc::Sender<PlayMsg>,
+        run: impl FnOnce(&AtomicBool, &mpsc::Sender<PlayMsg>) -> PlayMsg + Send + 'static,
+    ) -> Result<(), String> {
+        let mut slot = self.worker.lock().unwrap();
+        if slot.as_ref().is_some_and(|worker| !worker.is_finished()) {
+            return Err("already playing".into());
+        }
+        if let Some(worker) = slot.take() {
+            let _ = worker.join();
+        }
 
-            let speed = settings.speed;
-            let loops = if settings.continuous_playback {
-                u32::MAX
-            } else {
-                settings.playback_loops.max(1)
-            };
-            let mut loop_no = 0u32;
-            let _ = tx.send(PlayMsg::Started);
-
-            'outer: loop {
-                if Self::should_stop(&stop) {
-                    break;
-                }
-                let plan = build_plan(&rec, speed);
-                let advanced = settings.mode == PlaybackMode::Advanced;
-                let mut source: Option<crate::screen::DesktopSource> = if advanced {
-                    Some(crate::screen::DesktopSource::new())
-                } else {
-                    None
-                };
-                let clock = Qpc::new();
-                for step in &plan.steps {
-                    if step.delay_ms > 0 {
-                        clock.wait_ms(step.delay_ms);
-                    }
-                    if Self::should_stop(&stop) {
-                        let _ = tx.send(PlayMsg::Stopped);
-                        break 'outer;
-                    }
-                    match step.action {
-                        StepAction::Play(i) => {
-                            let ev = &rec.events[i];
-                            if ev.ty == rusty_core::event::ty::VISUAL_WAIT {
-                                if !run_visual_wait(&rec, ev, &settings, source.as_mut()) {
-                                    let _ = tx.send(PlayMsg::Stopped);
-                                    break 'outer;
-                                }
-                                continue;
-                            }
-                            match play_event(ev) {
-                                Ok(()) => {}
-                                Err(e) => {
-                                    let _ = tx.send(PlayMsg::Stopped);
-                                    let _ = e;
-                                    break 'outer;
-                                }
-                            }
-                        }
-                        StepAction::FastMove(i) => {
-                            send_mouse_move(rec.events[i].data1 as i32, rec.events[i].data2 as i32);
-                            sleep_ms(1);
-                        }
-                    }
-                }
-                // end-of-playback guard: half the double-click time if a mouse
-                // button was part of the recording
-                if plan.mouse_was_used {
-                    sleep_ms(double_click_time() / 2);
-                }
-                loop_no += 1;
-                let _ = tx.send(PlayMsg::LoopFinished(loop_no));
-                if !settings.continuous_playback && loop_no >= loops {
-                    break;
-                }
-                if Self::should_stop(&stop) {
-                    break;
-                }
-            }
-
-            playing.store(false, Ordering::SeqCst);
-            let _ = tx.send(PlayMsg::Finished);
-        });
-
-        *self.thread.lock().unwrap() = Some(handle);
+        self.stop.store(false, Ordering::Relaxed);
+        let stop = Arc::clone(&self.stop);
+        let worker = thread::Builder::new()
+            .name("playback".into())
+            .spawn(move || {
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&stop, &tx)))
+                        .unwrap_or_else(|_| {
+                            PlayMsg::Failed("Playback worker exited unexpectedly".into())
+                        });
+                let _ = tx.send(outcome);
+            })
+            .map_err(|err| format!("Could not start playback: {err}"))?;
+        *slot = Some(worker);
         Ok(())
     }
 
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::Relaxed);
     }
 
-    pub fn plan(rec: &Recording, settings: &Settings) -> Vec<PlanStep> {
-        build_plan(rec, settings.speed).steps
+    pub fn shutdown(&self) {
+        let mut slot = self.worker.lock().unwrap();
+        self.stop();
+        if let Some(worker) = slot.take() {
+            let _ = worker.join();
+        }
     }
 }
 
-/// Play one event through the input API (PARITY.md Â§5).
-pub fn play_event(e: &rusty_core::event::Event) -> Result<(), &'static str> {
-    if e.ty == rusty_core::event::ty::VISUAL_WAIT {
-        // advanced-mode events are executed by the caller (they need the
-        // recording's templates); a no-op in classic mode.
-        return Ok(());
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shutdown();
     }
-    match EventType::from_raw(e.ty) {
-        Some(EventType::KeyDown) => {
-            send_key(e.vk(), e.scan(), false);
-            Ok(())
+}
+
+/// Release pre-existing held input before playback begins.
+fn prepare_clean_state() {
+    if async_key_down(VK_LBUTTON) {
+        send_mouse_button(false, false);
+    }
+    if async_key_down(VK_RBUTTON) {
+        send_mouse_button(false, true);
+    }
+    for vk in 8..0x100u32 {
+        if matches!(vk, 0x14 | 0x90 | 0x91) {
+            continue;
         }
-        Some(EventType::KeyUp) => {
-            send_key(e.vk(), e.scan(), true);
-            Ok(())
+        if async_key_down(vk) || static_key_down(vk) {
+            let scan = unsafe { MapVirtualKeyW(vk, 0) };
+            send_key(vk, scan, true);
         }
-        Some(EventType::MouseMove) => {
-            send_mouse_move(e.data1 as i32, e.data2 as i32);
-            Ok(())
+    }
+    let zeros = [0u8; 256];
+    unsafe { SetKeyboardState(zeros.as_ptr()) };
+    for vk in 0..0xFF {
+        unsafe { GetAsyncKeyState(vk) };
+    }
+    if unsafe { GetKeyState(VK_SCROLL) } & 1 != 0 {
+        let scan = unsafe { MapVirtualKeyW(VK_SCROLL as UINT, 0) };
+        send_key(VK_SCROLL as u32, scan, false);
+        send_key(VK_SCROLL as u32, scan, true);
+    }
+}
+
+fn should_stop(stop: &AtomicBool) -> bool {
+    stop.load(Ordering::Relaxed)
+        || async_key_down(VK_PAUSE as u32)
+        || async_key_down(VK_SCROLL as u32)
+}
+
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(8);
+
+fn wait_until(deadline: Instant, cancelled: impl Fn() -> bool, sleep: impl Fn(Duration)) -> bool {
+    loop {
+        if cancelled() {
+            return false;
         }
-        Some(EventType::LeftDown) => {
-            send_mouse_button(true, false);
-            Ok(())
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
         }
-        Some(EventType::LeftUp) => {
+        sleep(remaining.min(STOP_POLL_INTERVAL));
+    }
+}
+
+fn run_pass(
+    steps: &[PlanStep],
+    mut deadline: Instant,
+    wait_until: impl Fn(Instant) -> bool,
+    mut play: impl FnMut(StepAction) -> Result<Duration, PlayMsg>,
+) -> Result<(), PlayMsg> {
+    for step in steps {
+        // Only time intentionally spent on barriers shifts subsequent events.
+        // Timer jitter and the cost of delivering ordinary input never accumulate.
+        deadline += Duration::from_millis(u64::from(step.delay_ms));
+        if !wait_until(deadline) {
+            return Err(PlayMsg::Stopped);
+        }
+        deadline += play(step.action)?;
+    }
+    Ok(())
+}
+
+fn run(
+    rec: &Recording,
+    settings: &Settings,
+    stop: &AtomicBool,
+    tx: &mpsc::Sender<PlayMsg>,
+) -> PlayMsg {
+    let cancelled = || should_stop(stop);
+    if cancelled() {
+        return PlayMsg::Stopped;
+    }
+    let plan = build_plan(rec, settings.speed);
+    if cancelled() {
+        return PlayMsg::Stopped;
+    }
+    let timer = PlaybackTimer::new();
+    let wait_until = |deadline| wait_until(deadline, cancelled, |duration| timer.wait(duration));
+    let wait = |duration| wait_until(Instant::now() + duration);
+
+    prepare_clean_state();
+    if !wait(Duration::from_millis(1)) || tx.send(PlayMsg::Started).is_err() {
+        return PlayMsg::Stopped;
+    }
+
+    let mut source = (settings.mode == PlaybackMode::Advanced).then(DesktopSource::new);
+    let end_delay = Duration::from_millis(u64::from(end_delay_ms(double_click_time(), &plan)));
+    let mut loop_no = 0u32;
+    loop {
+        let mut inputs = HeldInputs::new();
+        let pass = run_pass(&plan.steps, Instant::now(), wait_until, |action| {
+            let elapsed = match action {
+                StepAction::Play(index) => {
+                    let event = &rec.events[index];
+                    if event.ty == ty::VISUAL_WAIT {
+                        let started = Instant::now();
+                        if !run_visual_wait(rec, event, settings, source.as_mut(), wait)
+                            .map_err(PlayMsg::Failed)?
+                        {
+                            return Err(PlayMsg::Stopped);
+                        }
+                        started.elapsed()
+                    } else {
+                        inputs.play(event).map_err(cursor_error)?;
+                        Duration::ZERO
+                    }
+                }
+                StepAction::FastMove(index) => {
+                    let event = &rec.events[index];
+                    send_mouse_move(event.data1 as i32, event.data2 as i32).map_err(cursor_error)?;
+                    let started = Instant::now();
+                    if !wait(Duration::from_millis(1)) {
+                        return Err(PlayMsg::Stopped);
+                    }
+                    started.elapsed()
+                }
+            };
+            Ok(elapsed)
+        });
+        // Each pass starts without any input left held by the previous pass.
+        drop(inputs);
+        if let Err(outcome) = pass {
+            return outcome;
+        }
+        if !wait(end_delay) {
+            return PlayMsg::Stopped;
+        }
+        loop_no = loop_no.saturating_add(1);
+        if tx.send(PlayMsg::LoopFinished(loop_no)).is_err() {
+            return PlayMsg::Stopped;
+        }
+        if !settings.continuous_playback && loop_no >= settings.loops_display() {
+            return PlayMsg::Finished;
+        }
+        if !wait(Duration::from_millis(25)) {
+            return PlayMsg::Stopped;
+        }
+    }
+}
+
+fn cursor_error(error: std::io::Error) -> PlayMsg {
+    PlayMsg::Failed(format!("Could not move the cursor: {error}"))
+}
+
+struct HeldInputs {
+    keys: [Option<u32>; 256],
+    left: bool,
+    right: bool,
+}
+
+impl HeldInputs {
+    fn new() -> Self {
+        Self {
+            keys: [None; 256],
+            left: false,
+            right: false,
+        }
+    }
+
+    fn play(&mut self, event: &Event) -> std::io::Result<()> {
+        match EventType::from_raw(event.ty) {
+            Some(EventType::KeyDown | EventType::KeyUp) => {
+                let up = event.ty == ty::KEY_UP;
+                let vk = event.vk();
+                let scan = event.scan();
+                send_key(vk, scan, up);
+                self.keys[vk as usize] = (!up).then_some(scan);
+            }
+            Some(EventType::MouseMove) => {
+                return send_mouse_move(event.data1 as i32, event.data2 as i32);
+            }
+            Some(EventType::LeftDown | EventType::LeftUp) => {
+                self.left = event.ty == ty::L_DOWN;
+                send_mouse_button(self.left, false);
+            }
+            Some(EventType::RightDown | EventType::RightUp) => {
+                self.right = event.ty == ty::R_DOWN;
+                send_mouse_button(self.right, true);
+            }
+            // Legacy players skip unrecognized entries.
+            None => {}
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HeldInputs {
+    fn drop(&mut self) {
+        if self.left {
             send_mouse_button(false, false);
-            Ok(())
         }
-        Some(EventType::RightDown) => {
-            send_mouse_button(true, true);
-            Ok(())
-        }
-        Some(EventType::RightUp) => {
+        if self.right {
             send_mouse_button(false, true);
-            Ok(())
         }
-        None => {
-            if e.ty == 0 {
-                Ok(())
-            } else {
-                Err("unknown event type")
+        for (vk, scan) in self.keys.iter().enumerate() {
+            if let Some(scan) = *scan {
+                send_key(vk as u32, scan, true);
             }
         }
     }
 }
 
-/// Drain helper: event name for diagnostics.
-pub fn event_name(e: &rusty_core::event::Event) -> String {
-    match EventType::from_raw(e.ty) {
-        Some(EventType::KeyDown) => format!("keyâ†“ {}", virtual_key_name(e.vk())),
-        Some(EventType::KeyUp) => format!("keyâ†‘ {}", virtual_key_name(e.vk())),
-        Some(EventType::MouseMove) => format!("move {},{}", e.data1, e.data2),
-        Some(EventType::LeftDown) => "Lâ†“".into(),
-        Some(EventType::LeftUp) => "Lâ†‘".into(),
-        Some(EventType::RightDown) => "Râ†“".into(),
-        Some(EventType::RightUp) => "Râ†‘".into(),
-        None => format!("?{}", e.ty),
-    }
-}
-
-/// Directly execute a vector-independent step for tests.
-pub fn step_summary(step: &PlanStep) -> String {
-    match step.action {
-        StepAction::Play(i) => format!("#{} ({}ms)", i, step.delay_ms),
-        StepAction::FastMove(i) => format!("ff#{} ({}ms)", i, step.delay_ms),
-    }
-}
-
-/// Execute a visual-wait event in advanced mode: poll the screen until the
-/// template appears (or the timeout hits). Returns false to abort playback.
 fn run_visual_wait(
     rec: &Recording,
-    ev: &rusty_core::event::Event,
+    event: &Event,
     settings: &Settings,
-    source: Option<&mut crate::screen::DesktopSource>,
-) -> bool {
-    let Some(template) = rec.template_for(ev.data1) else {
-        crate::diag::log(&format!("visual wait: missing template #{}", ev.data1));
-        return true; // nothing to wait for: continue
+    source: Option<&mut DesktopSource>,
+    wait: impl Fn(Duration) -> bool,
+) -> Result<bool, String> {
+    let Some(source) = source else {
+        return Ok(wait(Duration::from_millis(u64::from(event.data2.min(60_000)))));
     };
-    let Some(src) = source else {
-        // classic mode: a visual wait is just its recorded timeout
-        let ms = ev.data2.min(60_000);
-        crate::util::sleep_ms(ms);
-        return true;
-    };
-    let opts = rusty_core::vision::WaitOptions {
+    let template = rec
+        .template_for(event.data1)
+        .ok_or_else(|| format!("Visual wait template #{} is missing", event.data1))?;
+    let options = WaitOptions {
         interval_ms: 40,
-        timeout_ms: settings.vision_timeout_ms.max(ev.data2.max(200) as u64),
+        timeout_ms: settings.vision_timeout_ms.max(u64::from(event.data2.max(200))),
         threshold: settings.vision_threshold,
         region: None,
     };
-    let outcome = rusty_core::vision::wait_for(
-        src,
-        &rusty_core::vision::WaitTarget::Appear(template.clone()),
-        &opts,
-    );
+    let Some(outcome) = wait_for_appearance(source, template, &options, wait) else {
+        return Ok(false);
+    };
     match outcome {
-        rusty_core::vision::WaitOutcome::Found(m) => {
-            crate::diag::log(&format!(
-                "visual wait #{} matched at ({},{}) score={:.2}",
-                ev.data1, m.x, m.y, m.score
-            ));
-            true
-        }
-        rusty_core::vision::WaitOutcome::Changed => true,
-        rusty_core::vision::WaitOutcome::Timeout { elapsed_ms, polls } => {
-            // diagnostics: what was the best score we saw?
-            let frame = rusty_core::vision::ScreenSource::grab(src);
-            let best = rusty_core::vision::find_template_best(
-                &frame,
-                template,
-                None,
-            );
-            crate::diag::log(&format!(
-                "visual wait #{} timed out after {} ms ({} polls); best score={:?} screen={}x{} template={}x{}",
-                ev.data1, elapsed_ms, polls,
-                best.map(|m| (m.x, m.y, (m.score * 1000.0) as i32)),
-                frame.width, frame.height,
-                template.frame.width, template.frame.height
-            ));
-            true // keep playing; the timeline continues without the visual
-        }
+        WaitOutcome::Found(m) => crate::diag::log(&format!(
+            "visual wait #{} matched at ({},{}) score={:.2}", event.data1, m.x, m.y, m.score
+        )),
+        WaitOutcome::Timeout { elapsed_ms, polls } => crate::diag::log(&format!(
+            "visual wait #{} timed out after {elapsed_ms} ms ({polls} polls)", event.data1
+        )),
+        WaitOutcome::Changed => {}
     }
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
-    fn event_names() {
-        let e = rusty_core::event::Event::new(rusty_core::event::ty::KEY_DOWN, 0x41, 30, 0, 0);
-        assert_eq!(event_name(&e), "keyâ†“ A");
+    fn cancellation_interrupts_a_long_wait() {
+        let waits = Cell::new(0);
+        let completed = wait_until(
+            Instant::now() + Duration::from_secs(3_600),
+            || waits.get() == 1,
+            |duration| {
+                assert_eq!(duration, STOP_POLL_INTERVAL);
+                waits.set(waits.get() + 1);
+            },
+        );
+        assert!(!completed);
+        assert_eq!(waits.get(), 1);
+    }
+
+    #[test]
+    fn an_elapsed_deadline_does_not_sleep() {
+        assert!(wait_until(Instant::now(), || false, |_| panic!("unexpected sleep")));
+    }
+
+    #[test]
+    fn event_and_timer_overhead_do_not_accumulate_on_the_timeline() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let simulated_now = Cell::new(start);
+        let actions = Cell::new(0);
+        let steps: Vec<_> = (0..100)
+            .map(|index| PlanStep {
+                action: StepAction::Play(index),
+                delay_ms: 5,
+            })
+            .collect();
+        run_pass(
+            &steps,
+            start,
+            |deadline| {
+                let barrier = if actions.get() > 49 { 40 } else { 0 };
+                assert_eq!(deadline, start + ms(5 * (actions.get() + 1) + barrier));
+                simulated_now.set(simulated_now.get().max(deadline) + ms(1));
+                true
+            },
+            |action| {
+                let StepAction::Play(index) = action else { unreachable!() };
+                assert_eq!(index as u64, actions.get());
+                actions.set(actions.get() + 1);
+                let barrier = if index == 49 { 40 } else { 0 };
+                simulated_now.set(simulated_now.get() + ms(2 + barrier));
+                Ok(ms(barrier))
+            },
+        )
+        .unwrap();
+        assert_eq!(actions.get(), 100);
+        assert_eq!(simulated_now.get(), start + ms(543));
+    }
+
+    #[test]
+    fn owns_one_worker_and_joins_before_restart() {
+        let player = Player::new();
+        let (tx, rx) = mpsc::channel();
+        player
+            .start_worker(tx.clone(), |stop, tx| {
+                tx.send(PlayMsg::Started).unwrap();
+                while !stop.load(Ordering::Relaxed) {
+                    thread::yield_now();
+                }
+                PlayMsg::Stopped
+            })
+            .unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(1)), Ok(PlayMsg::Started)));
+        assert!(player.is_playing());
+        assert!(player.start_worker(tx.clone(), |_, _| PlayMsg::Finished).is_err());
+
+        player.shutdown();
+        assert!(!player.is_playing());
+        assert!(matches!(rx.try_recv(), Ok(PlayMsg::Stopped)));
+        assert!(rx.try_recv().is_err());
+
+        player
+            .start_worker(tx, |stop, _| {
+                assert!(!stop.load(Ordering::Relaxed));
+                PlayMsg::Finished
+            })
+            .unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(1)), Ok(PlayMsg::Finished)));
     }
 }

@@ -54,8 +54,8 @@ impl Speed {
     pub fn delay_ms(self, recorded_gap: u32) -> u32 {
         match self {
             Speed::Normal => recorded_gap,
-            Speed::Half => recorded_gap * 2,
-            Speed::Fast(n) => recorded_gap / n,
+            Speed::Half => recorded_gap.saturating_mul(2),
+            Speed::Fast(n) => recorded_gap / n.max(1),
             Speed::Max => 1,
         }
     }
@@ -125,6 +125,7 @@ pub struct Settings {
     pub playback_loops: u32,
     pub continuous_playback: bool,
     pub keep_visible: bool,
+    pub sample_ms: Option<u32>,
     pub mode: PlaybackMode,
     pub vision_timeout_ms: u64,
     pub vision_threshold: f32,
@@ -146,6 +147,7 @@ impl Default for Settings {
             playback_loops: 0,
             continuous_playback: false,
             keep_visible: true,
+            sample_ms: None,
             mode: PlaybackMode::Classic,
             vision_timeout_ms: 8000,
             vision_threshold: 0.85,

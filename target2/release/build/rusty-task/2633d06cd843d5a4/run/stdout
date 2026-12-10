@@ -1,3 +1,0 @@
-cargo:rustc-link-arg=/MANIFEST:EMBED
-cargo:rustc-link-arg=/MANIFESTINPUT:C:\Users\Kaganpcc\Projects\rusty-task\target2\release\build\rusty-task/2633d06cd843d5a4\out\tinytask_rs.manifest
-cargo:rerun-if-changed=build.rs

@@ -1,8 +1,8 @@
 //! Playback scheduling — a functional transcription of the original's
 //! timer-driven event engine (`FUN_004034c6`, PARITY.md §5).
 //!
-//! Every event is played exactly once; `delay_ms` is the wait **before** that
-//! step, mirroring `SetTimer(hwnd, id, delay)` in the original.
+//! `delay_ms` is the wait **before** each step, mirroring
+//! `SetTimer(hwnd, id, delay)` in the original.
 
 use crate::event::{ty, EventType};
 use crate::recording::Recording;
@@ -30,7 +30,7 @@ pub struct PlaybackPlan {
     pub mouse_was_used: bool,
     /// Last event index consumed by the plan (for progress display).
     pub last_index: usize,
-    /// True when the 100x burst path skipped at least one move.
+    /// True when the 100x burst path emitted at least one move.
     pub had_burst: bool,
 }
 
@@ -41,13 +41,6 @@ pub fn build_plan(rec: &Recording, speed: Speed) -> PlaybackPlan {
     if n == 0 {
         return plan;
     }
-    plan.mouse_was_used = rec.events.iter().any(|e| {
-        matches!(
-            EventType::from_raw(e.ty),
-            Some(EventType::LeftDown | EventType::LeftUp | EventType::RightDown | EventType::RightUp)
-        )
-    });
-
     let mut i = 0usize;
     // The original assigns this flag when *playing* a mouse button event and
     // only keeps it true for LEFT-down (`DAT_00406d18 = ty == 0x201`); right
@@ -60,11 +53,9 @@ pub fn build_plan(rec: &Recording, speed: Speed) -> PlaybackPlan {
         let e = rec.events[i];
         let delay = std::mem::replace(&mut pending_delay, 0);
         plan.steps.push(PlanStep { action: StepAction::Play(i), delay_ms: delay });
-        plan.last_index = i;
-        if e.ty == ty::L_DOWN {
-            left_down_active = true;
-        } else if matches!(EventType::from_raw(e.ty), Some(t) if t.is_mouse_button()) {
-            left_down_active = false;
+        if EventType::from_raw(e.ty).is_some_and(EventType::is_mouse_button) {
+            plan.mouse_was_used = true;
+            left_down_active = e.ty == ty::L_DOWN;
         }
         i += 1;
         if i >= n {
@@ -90,6 +81,7 @@ pub fn build_plan(rec: &Recording, speed: Speed) -> PlaybackPlan {
         plan.had_burst |= did_move;
         pending_delay = if did_move { 75 } else { 1 };
     }
+    plan.last_index = n - 1;
     plan
 }
 
@@ -105,5 +97,38 @@ pub fn end_delay_ms(double_click_time_ms: u32, plan: &PlaybackPlan) -> u32 {
 
 /// Total schedule duration estimate (delays only).
 pub fn total_duration_ms(plan: &PlaybackPlan) -> u32 {
-    plan.steps.iter().map(|s| s.delay_ms as u32).sum()
+    plan.steps.iter().fold(0, |total, step| total.saturating_add(step.delay_ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::Event;
+
+    #[test]
+    fn plan_duration_saturates_for_long_recordings() {
+        let rec = Recording::from_events(vec![
+            Event::new(ty::KEY_DOWN, 0, 0, 0, 0),
+            Event::new(ty::KEY_UP, 0, 0, u32::MAX / 2, 0),
+            Event::new(ty::MOUSE_MOVE, 0, 0, u32::MAX, 0),
+        ]);
+        let plan = build_plan(&rec, Speed::Half);
+        assert_eq!(plan.steps[1].delay_ms, u32::MAX - 1);
+        assert_eq!(plan.steps[2].delay_ms, u32::MAX);
+        assert_eq!(total_duration_ms(&plan), u32::MAX);
+        assert_eq!(build_plan(&rec, Speed::Fast(0)).steps[1].delay_ms, u32::MAX / 2);
+    }
+
+    #[test]
+    fn terminal_mouse_burst_consumes_the_last_event() {
+        let rec = Recording::from_events(vec![
+            Event::new(ty::MOUSE_MOVE, 0, 0, 0, 0),
+            Event::new(ty::MOUSE_MOVE, 1, 0, 1, 0),
+            Event::new(ty::MOUSE_MOVE, 2, 0, 2, 0),
+        ]);
+        let plan = build_plan(&rec, Speed::Max);
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.steps[1].action, StepAction::FastMove(2));
+        assert_eq!(plan.last_index, 2);
+    }
 }

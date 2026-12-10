@@ -45,9 +45,15 @@ fn main() {
     // records without any UI for <ms> milliseconds and writes the .rec
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 4 && args[1] == "--selftest-record" {
-        let ms: u64 = args[2].parse().unwrap_or(1000);
+        let Ok(ms) = args[2].parse() else {
+            eprintln!("selftest-record: invalid duration");
+            std::process::exit(2);
+        };
         let path = std::path::PathBuf::from(&args[3]);
-        run_headless_capture(ms, &path);
+        if let Err(error) = run_headless_capture(ms, &path) {
+            eprintln!("selftest-record: {error}");
+            std::process::exit(1);
+        }
         return;
     }
 
@@ -57,7 +63,10 @@ fn main() {
         let output = std::path::PathBuf::from(&args[3]);
         match run_batch_compile(&exe, &input, &output) {
             Ok(n) => println!("compiled {} events -> {}", n, output.display()),
-            Err(e) => eprintln!("compile error: {}", e),
+            Err(e) => {
+                eprintln!("compile error: {e}");
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -128,50 +137,42 @@ fn run_batch_compile(
 }
 
 /// Headless capture used by the parity harness (no window, no dialogs).
-fn run_headless_capture(ms: u64, path: &std::path::Path) {
-    use crate::player::PlayMsg;
+fn run_headless_capture(ms: u64, path: &std::path::Path) -> Result<(), String> {
     use crate::recorder::{RecMsg, Recorder};
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    let (tx, rx) = mpsc::channel::<RecMsg>();
-    let _ = PlayMsg::Started; // keep the enum referenced
-    let rec = Recorder::new(10);
-    rec.start(tx).expect("recorder start");
-    let deadline = Instant::now() + Duration::from_millis(ms);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+    let (tx, rx) = mpsc::channel();
+    let recorder = Recorder::new(None);
+    recorder.start(tx)?;
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(RecMsg::Started) => {}
+        Ok(RecMsg::Failed(error)) => return Err(error),
+        _ => return Err("recorder did not start".into()),
     }
-    rec.stop();
-
-    let mut recording = None;
-    for _ in 0..500 {
-        if let Ok(RecMsg::Stopped(rec)) = rx.try_recv() {
-            recording = Some(rec);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    // The parity harness waits on this marker before generating input.
+    if let Some(ready) = std::env::var_os("RUSTY_TASK_CAPTURE_READY") {
+        std::fs::write(ready, []).map_err(|error| format!("cannot signal readiness: {error}"))?;
     }
-    match recording {
-        Some(mut rec) => {
-            rec.trim_stop_click(0);
-            if rec.is_empty() {
-                eprintln!("selftest-record: no events captured");
-                return;
-            }
-            let bytes = rusty_core::event::events_to_bytes(&rec.events);
-            match std::fs::write(path, &bytes) {
-                Ok(()) => println!(
-                    "selftest-record: {} events, {} bytes -> {}",
-                    rec.len(),
-                    bytes.len(),
-                    path.display()
-                ),
-                Err(e) => eprintln!("selftest-record: write failed: {}", e),
-            }
-        }
-        None => eprintln!("selftest-record: recorder did not stop"),
+    std::thread::sleep(Duration::from_millis(ms));
+    recorder.stop();
+    let recording = match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(RecMsg::Stopped(recording)) => recording,
+        Ok(RecMsg::Failed(error)) => return Err(error),
+        _ => return Err("recorder did not stop".into()),
+    };
+    if recording.is_empty() {
+        return Err("no events captured".into());
     }
+    let bytes = rusty_core::event::events_to_bytes(&recording.events);
+    std::fs::write(path, &bytes).map_err(|error| format!("cannot write capture: {error}"))?;
+    println!(
+        "selftest-record: {} events, {} bytes -> {}",
+        recording.len(),
+        bytes.len(),
+        path.display()
+    );
+    Ok(())
 }
 
 fn run_embedded(exe: std::path::PathBuf, payload: rusty_core::compile::CompiledPayload) {
