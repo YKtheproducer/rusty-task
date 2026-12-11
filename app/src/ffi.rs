@@ -48,6 +48,7 @@ pub const WS_CAPTION: u32 = 0x00C0_0000;
 pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 pub const WS_THICKFRAME: u32 = 0x0004_0000;
+pub const WS_MINIMIZEBOX: u32 = 0x0002_0000;
 
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
@@ -76,6 +77,15 @@ pub const WM_GETTEXT: u32 = 0x000D;
 pub const WM_GETTEXTLENGTH: u32 = 0x000E;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_SETFOCUS: u32 = 0x0007;
+pub const WM_KILLFOCUS: u32 = 0x0008;
+pub const WM_GETMINMAXINFO: u32 = 0x0024;
+pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
+pub const WM_DPICHANGED: u32 = 0x02E0;
+pub const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+pub const HTCAPTION: usize = 2;
 
 pub const MB_OK: u32 = 0x0000_0000;
 pub const MB_YESNO: u32 = 0x0000_0004;
@@ -151,6 +161,23 @@ pub struct RECT {
     pub top: LONG,
     pub right: LONG,
     pub bottom: LONG,
+}
+
+#[repr(C)]
+pub struct MINMAXINFO {
+    pub ptReserved: POINT,
+    pub ptMaxSize: POINT,
+    pub ptMaxPosition: POINT,
+    pub ptMinTrackSize: POINT,
+    pub ptMaxTrackSize: POINT,
+}
+
+#[repr(C)]
+pub struct TRACKMOUSEEVENT {
+    pub cbSize: DWORD,
+    pub dwFlags: DWORD,
+    pub hwndTrack: HWND,
+    pub dwHoverTime: DWORD,
 }
 
 #[repr(C)]
@@ -321,6 +348,7 @@ extern "system" {
     pub fn DestroyWindow(hWnd: HWND) -> BOOL;
     pub fn ShowWindow(hWnd: HWND, nCmdShow: c_int) -> BOOL;
     pub fn IsWindowVisible(hWnd: HWND) -> BOOL;
+    pub fn IsWindow(hWnd: HWND) -> BOOL;
     pub fn IsIconic(hWnd: HWND) -> BOOL;
     pub fn UpdateWindow(hWnd: HWND) -> BOOL;
     pub fn GetMessageW(lpMsg: *mut MSG, hWnd: HWND, wMsgFilterMin: UINT, wMsgFilterMax: UINT) -> BOOL;
@@ -335,6 +363,14 @@ extern "system" {
     pub fn GetClientRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn AdjustWindowRectEx(lpRect: *mut RECT, dwStyle: DWORD, bMenu: BOOL, dwExStyle: DWORD) -> BOOL;
+    pub fn AdjustWindowRectExForDpi(lpRect: *mut RECT, dwStyle: DWORD, bMenu: BOOL, dwExStyle: DWORD, dpi: UINT) -> BOOL;
+    pub fn GetDpiForWindow(hwnd: HWND) -> UINT;
+    pub fn MonitorFromPoint(point: POINT, flags: DWORD) -> HANDLE;
+    pub fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> HCURSOR;
+    pub fn TrackMouseEvent(event: *mut TRACKMOUSEEVENT) -> BOOL;
+    pub fn SetCapture(hwnd: HWND) -> HWND;
+    pub fn ReleaseCapture() -> BOOL;
+    pub fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> BOOL;
     pub fn InvalidateRect(hWnd: HWND, lpRect: *const RECT, bErase: BOOL) -> BOOL;
     pub fn BeginPaint(hWnd: HWND, lpPaint: *mut PAINTSTRUCT) -> HDC;
     pub fn EndPaint(hWnd: HWND, lpPaint: *const PAINTSTRUCT) -> BOOL;
@@ -359,6 +395,7 @@ extern "system" {
     pub fn Polygon(hDC: HDC, lpPoints: *const POINT, nCount: c_int) -> BOOL;
     pub fn GetStockObject(i: c_int) -> HGDIOBJ;
     pub fn CreateCompatibleBitmap(hdc: HDC, cx: c_int, cy: c_int) -> HBITMAP;
+    pub fn CreateFontW(height: c_int, width: c_int, escapement: c_int, orientation: c_int, weight: c_int, italic: DWORD, underline: DWORD, strikeout: DWORD, charset: DWORD, out_precision: DWORD, clip_precision: DWORD, quality: DWORD, pitch_family: DWORD, face: *const u16) -> HGDIOBJ;
     pub fn GetDIBits(hdc: HDC, hbm: HBITMAP, start: UINT, lines: UINT, lpvBits: *mut c_void, lpbmi: *mut BITMAPINFOHEADER_FFI, usage: UINT) -> c_int;
     pub fn TrackPopupMenu(hMenu: HMENU, uFlags: UINT, x: c_int, y: c_int, nReserved: c_int, hWnd: HWND, prcRect: *const RECT) -> BOOL;
     pub fn CreatePopupMenu() -> HMENU;
@@ -397,13 +434,53 @@ extern "system" {
     pub fn DeleteDC(hdc: HDC) -> BOOL;
     pub fn SelectObject(hdc: HDC, ho: HGDIOBJ) -> HGDIOBJ;
     pub fn BitBlt(hdc: HDC, x: c_int, y: c_int, cx: c_int, cy: c_int, hdcSrc: HDC, x1: c_int, y1: c_int, rop: DWORD) -> BOOL;
+    pub fn StretchBlt(hdc: HDC, x: c_int, y: c_int, cx: c_int, cy: c_int, src: HDC, sx: c_int, sy: c_int, sw: c_int, sh: c_int, rop: DWORD) -> BOOL;
     pub fn CommDlgExtendedError() -> DWORD;
     pub fn ShellExecuteW(hWnd: HWND, lpOperation: *const u16, lpFile: *const u16, lpParameters: *const u16, lpDirectory: *const u16, nShowCmd: c_int) -> HINSTANCE;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    pub fn DwmSetWindowAttribute(hwnd: HWND, attribute: DWORD, value: *const c_void, size: DWORD) -> i32;
+}
+
+#[repr(C)]
+pub struct GdiplusStartupInput {
+    pub version: u32,
+    pub debug_callback: *const c_void,
+    pub suppress_background_thread: BOOL,
+    pub suppress_external_codecs: BOOL,
+}
+
+#[link(name = "gdiplus")]
+extern "system" {
+    pub fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> i32;
+    pub fn GdiplusShutdown(token: usize);
+    pub fn GdipCreateFromHDC(hdc: HDC, graphics: *mut HANDLE) -> i32;
+    pub fn GdipDeleteGraphics(graphics: HANDLE) -> i32;
+    pub fn GdipSetSmoothingMode(graphics: HANDLE, mode: i32) -> i32;
+    pub fn GdipCreateSolidFill(color: u32, brush: *mut HANDLE) -> i32;
+    pub fn GdipDeleteBrush(brush: HANDLE) -> i32;
+    pub fn GdipFillEllipseI(graphics: HANDLE, brush: HANDLE, x: i32, y: i32, w: i32, h: i32) -> i32;
+    pub fn GdipFillPolygonI(graphics: HANDLE, brush: HANDLE, points: *const POINT, count: i32, mode: i32) -> i32;
+    pub fn GdipCreatePath(mode: i32, path: *mut HANDLE) -> i32;
+    pub fn GdipDeletePath(path: HANDLE) -> i32;
+    pub fn GdipAddPathArcI(path: HANDLE, x: i32, y: i32, w: i32, h: i32, start: f32, sweep: f32) -> i32;
+    pub fn GdipClosePathFigure(path: HANDLE) -> i32;
+    pub fn GdipFillPath(graphics: HANDLE, brush: HANDLE, path: HANDLE) -> i32;
+    pub fn GdipCreatePen1(color: u32, width: f32, unit: i32, pen: *mut HANDLE) -> i32;
+    pub fn GdipDeletePen(pen: HANDLE) -> i32;
+    pub fn GdipSetPenStartCap(pen: HANDLE, cap: i32) -> i32;
+    pub fn GdipSetPenEndCap(pen: HANDLE, cap: i32) -> i32;
+    pub fn GdipSetPenLineJoin(pen: HANDLE, join: i32) -> i32;
+    pub fn GdipDrawLinesI(graphics: HANDLE, pen: HANDLE, points: *const POINT, count: i32) -> i32;
 }
 
 pub const DT_CENTER: UINT = 0x0000_0021;
 pub const DT_VCENTER: UINT = 0x0000_0004;
 pub const DT_SINGLELINE: UINT = 0x0000_0020;
+pub const DT_END_ELLIPSIS: UINT = 0x0000_8000;
+pub const DT_NOPREFIX: UINT = 0x0000_0800;
 pub const TRANSPARENT: c_int = 1;
 pub const WHITE_BRUSH: c_int = 0;
 

@@ -41,10 +41,14 @@ Kararlı Rust MSVC araç zinciriyle derlenir. Cargo ilk derlemede kilitli
 paket bağımlılıklarını edinir. Windows çalıştırılabilir dosyası VC++ çalışma
 zamanını statik bağlar ve ortak denetimler bildirimini içerir.
 
-- Pencere ekranın ortasında açılır; tek pencere + 6 düğmeli araç çubuğu:
-  **Aç**, **Kaydet**, **Kayıt** (kırmızı yuvarlak), **Oynat** (yeşil üçgen),
-  **Exe**, **Menü** — TinyTask gibi kompakt.
-- Alt şeritte kısa ipuçları gösterilir ("Recording…", "20 events" gibi).
+- Kompakt Windows penceresinde **Aç**, **Kaydet**, **Kayıt**, **Oynat**,
+  **Exe** ve **Menü** düğmeleri bulunur. Kayıt veya oynatma sırasında
+  etkin düğme **Durdur** olur.
+- Pencere başlık çubuğundan taşınabilir. **Tab** veya sağ ve sol ok tuşlarıyla düğme
+  seçilir, **Enter** ya da **Boşluk** ile çalıştırılır. Sağ tık da
+  **Menü** düğmesiyle aynı menüyü açar.
+- İsteğe bağlı alt şerit kayıt ve oynatma durumunu gösterir. Pencere son
+  konumunu hatırlar ve kaydedilmiş özel araç çubuğu görselini kullanır.
 - Varsayılan kısayollar: **Ctrl+Shift+Alt+R** kayıt başlat/durdur,
   **Ctrl+Shift+Alt+P** oynatma başlat/durdur (INI ile değiştirilebilir).
 - Oynatmayı **PAUSE** veya **ScrollLock** durdurur.

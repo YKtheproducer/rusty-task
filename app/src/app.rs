@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use rusty_core::compile::{append_native_payload, read_embedded, CompiledPayload};
-use rusty_core::event::{events_from_bytes, events_to_bytes, LoadIssue};
+use rusty_core::event::{events_from_bytes, events_to_bytes, ty, LoadIssue};
 use rusty_core::ini;
 use rusty_core::recording::{format_clock, Recording};
 use rusty_core::settings::{Hotkey, PlaybackMode, Settings, Speed};
@@ -56,6 +56,12 @@ pub enum RunState {
     Playing,
 }
 
+enum RecordStop {
+    Click,
+    Shortcut(u32),
+    ToolbarKey(u32),
+}
+
 pub struct App {
     pub hwnd: HWND,
     pub exe: PathBuf,
@@ -67,6 +73,7 @@ pub struct App {
     pub embedded: Option<CompiledPayload>,
     pub toolbar: Toolbar,
     pub hint: String,
+    last_title: String,
 
     recorder: Recorder,
     player: Player,
@@ -78,7 +85,7 @@ pub struct App {
     rec_clock: Option<Qpc>,
     play_clock: Option<Qpc>,
     play_loop: u32,
-    record_stop_hotkey: Option<u32>,
+    record_stop: RecordStop,
     prev_rec: bool,
     prev_play: bool,
     /// Set when the user minimizes the window from its title bar; system
@@ -87,11 +94,6 @@ pub struct App {
     deactivated_at: Option<Instant>,
     last_watchdog_at: Instant,
     last_topmost_at: Instant,
-    /// True while TrackPopupMenu runs: a menu command is deferred until the
-    /// menu's modal loop has finished (opening a nested modal dialog from
-    /// inside it corrupts the menu).
-    menu_open: bool,
-    pending_menu_cmd: Option<usize>,
     prev_show: bool,
 }
 
@@ -114,13 +116,14 @@ impl App {
             hwnd,
             exe,
             ini_path,
-            settings,
             rec: Recording::new(),
             rec_file: None,
             state: RunState::Idle,
             embedded,
-            toolbar: Toolbar::from_settings(None, 5),
+            toolbar: toolbar_for(&settings),
+            settings,
             hint: String::new(),
+            last_title: String::new(),
             recorder: Recorder::new(sample_ms),
             player: Player::new(),
             rec_tx,
@@ -130,15 +133,13 @@ impl App {
             rec_clock: None,
             play_clock: None,
             play_loop: 0,
-            record_stop_hotkey: None,
+            record_stop: RecordStop::Click,
             prev_rec: false,
             prev_play: false,
             user_minimized: false,
             deactivated_at: None,
             last_watchdog_at: Instant::now(),
             last_topmost_at: Instant::now(),
-            menu_open: false,
-            pending_menu_cmd: None,
             prev_show: false,
         }
     }
@@ -450,12 +451,8 @@ impl App {
     }
 
     fn repaint_after_modal(&mut self) {
-        // the UI thread was frozen while a modal dialog ran: make sure the
-        // toolbar is fully repainted once we are back
+        // Let WM_PAINT run after the app state is back in the window map.
         self.invalidate();
-        unsafe {
-            UpdateWindow(self.hwnd);
-        }
     }
 
     fn ask_loops(&mut self) {
@@ -489,13 +486,17 @@ impl App {
     }
 
     pub fn toggle_record(&mut self) {
-        self.toggle_record_with_hotkey(None);
+        self.toggle_record_with(RecordStop::Click);
     }
 
-    fn toggle_record_with_hotkey(&mut self, hotkey: Option<u32>) {
+    pub fn toggle_record_from_key(&mut self, vk: u32) {
+        self.toggle_record_with(RecordStop::ToolbarKey(vk));
+    }
+
+    fn toggle_record_with(&mut self, stop: RecordStop) {
         match self.state {
             RunState::Recording => {
-                self.record_stop_hotkey = hotkey;
+                self.record_stop = stop;
                 self.recorder.stop();
                 self.set_hint("Stopping…");
             }
@@ -506,11 +507,13 @@ impl App {
                 }
                 if let Err(error) = self.recorder.start(self.rec_tx.clone()) {
                     dialogs::error(self.hwnd, &error, self.topmost());
+                    self.repaint_after_modal();
                     return;
                 }
-                self.record_stop_hotkey = None;
+                self.record_stop = RecordStop::Click;
                 self.rec_clock = Some(Qpc::new());
                 self.state = RunState::Recording;
+                self.invalidate();
                 self.set_hint("Recording — hotkey again or toolbar to stop");
             }
         }
@@ -539,6 +542,7 @@ impl App {
                     self.play_clock = None;
                     dialogs::error(self.hwnd, &e, self.topmost());
                 }
+                self.invalidate();
             }
         }
     }
@@ -546,20 +550,22 @@ impl App {
     fn nothing_recorded(&mut self) {
         dialogs::info(
             self.hwnd,
-            "Nothing Recorded\n\nPress the blue button to start a new recording",
+            "Nothing Recorded\n\nPress Record to start a new recording",
             self.topmost(),
         );
+        self.repaint_after_modal();
     }
 
     // ------------------------------------------------------------- messages
 
     /// Called from the UI timer: hotkey edge detection + channel drain + title.
     pub fn on_tick(&mut self) {
+        let was_active = self.state != RunState::Idle;
         self.watchdog();
         // hotkeys (edge-triggered — the original re-posts while held; we don't)
         let rec_combo = hotkey_combo_down(self.settings.record_key, false);
         if rec_combo && !self.prev_rec {
-            self.toggle_record_with_hotkey(Some(self.settings.record_key));
+            self.toggle_record_with(RecordStop::Shortcut(self.settings.record_key));
         }
         self.prev_rec = rec_combo;
 
@@ -584,10 +590,10 @@ impl App {
                 RecMsg::Started => {}
                 RecMsg::Stopped(mut rec) => {
                     let own = self.hwnd as usize as u32;
-                    if let Some(hotkey) = self.record_stop_hotkey.take() {
-                        rec.trim_stop_hotkey(hotkey);
-                    } else {
-                        rec.trim_stop_click(own);
+                    match self.record_stop {
+                        RecordStop::Click => rec.trim_stop_click(own),
+                        RecordStop::Shortcut(hotkey) => rec.trim_stop_hotkey(hotkey),
+                        RecordStop::ToolbarKey(vk) => trim_toolbar_stop_key(&mut rec, own, vk),
                     }
                     self.rec = rec;
                     self.rec_file = None;
@@ -601,7 +607,6 @@ impl App {
                     dialogs::error(self.hwnd, &e, self.topmost());
                 }
             }
-            self.update_title();
         }
 
         while let Ok(msg) = self.play_rx.try_recv() {
@@ -631,9 +636,14 @@ impl App {
                     }
                 }
             }
+        }
+        let active = self.state != RunState::Idle;
+        if was_active != active {
+            self.invalidate();
+        }
+        if was_active || active {
             self.update_title();
         }
-        self.update_title();
     }
 
     pub fn update_title(&mut self) {
@@ -651,45 +661,27 @@ impl App {
                 format!("{} ({}/{}{})", format_duration(t), self.play_loop + 1, total, suffix)
             }
         };
-        let current = get_window_text(self.hwnd);
-        if current != text {
+        if self.last_title != text {
             set_window_text(self.hwnd, &text);
+            self.last_title = text;
         }
     }
 
     pub fn reload_toolbar(&mut self) {
-        let img = if self.settings.toolbar_image.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(&self.settings.toolbar_image))
-        };
-        self.toolbar = Toolbar::from_settings(img.as_deref(), self.settings.toolbar_padding);
+        self.toolbar = toolbar_for(&self.settings);
         self.resize_to_toolbar();
     }
 
     pub fn resize_to_toolbar(&mut self) {
-        let (cw, ch) = self.toolbar.window_size();
-        let (style, ex_style) = unsafe {
-            (
-                GetWindowLongW(self.hwnd, GWL_STYLE) as DWORD,
-                GetWindowLongW(self.hwnd, GWL_EXSTYLE) as DWORD,
-            )
-        };
-        let mut want = RECT {
-            left: 0,
-            top: 0,
-            right: cw,
-            bottom: ch,
-        };
+        let (width, height) = crate::mainwin::toolbar_outer_size(self.hwnd, &self.toolbar);
         unsafe {
-            AdjustWindowRectEx(&mut want, style, FALSE, ex_style);
             SetWindowPos(
                 self.hwnd,
                 std::ptr::null_mut(),
                 0,
                 0,
-                want.right - want.left,
-                want.bottom - want.top,
+                width,
+                height,
                 SWP_NOMOVE | SWP_NOZORDER,
             );
         }
@@ -701,61 +693,47 @@ impl App {
         let mut pt = POINT { x: 0, y: 0 };
         get_cursor(&mut pt);
         let menu = build_context_menu(self);
-        self.menu_open = true;
-        self.pending_menu_cmd = None;
-        unsafe {
-            TrackPopupMenu(menu, TPM_LEFTALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+        const TPM_NONOTIFY: u32 = 0x0080;
+        const TPM_RETURNCMD: u32 = 0x0100;
+        // Return the ID directly because App is outside the window map while
+        // the native menu runs its modal message loop.
+        let command = unsafe {
+            let id = TrackPopupMenu(
+                menu, TPM_LEFTALIGN | TPM_NONOTIFY | TPM_RETURNCMD,
+                pt.x, pt.y, 0, self.hwnd, std::ptr::null(),
+            );
             DestroyMenu(menu);
+            id
+        };
+        if command != 0 {
+            self.on_command(command as usize);
         }
-        // TrackPopupMenu's modal loop is over: safe to run modal commands now
-        self.menu_open = false;
-        if let Some(id) = self.pending_menu_cmd.take() {
-            crate::diag::log(&format!("menu: running deferred command {:#x}", id));
-            self.on_command(id);
-        }
-        // the menu may leave the toolbar unpainted: force a repaint
         self.invalidate();
-    }
-
-    /// Route a command: while the context menu is tracking, remember it and run
-    /// it after the menu closes (opening dialogs inside the menu's modal loop
-    /// breaks the menu).
-    pub fn dispatch_command(&mut self, id: usize) {
-        if self.menu_open {
-            self.pending_menu_cmd = Some(id);
-            return;
-        }
-        self.on_command(id);
     }
 
     /// Force the toolbar visible again (hidden, minimized or buried).
     pub fn show_toolbar(&mut self) {
+        if self.embedded.is_some() {
+            return;
+        }
         self.user_minimized = false;
         unsafe {
             let iconic = IsIconic(self.hwnd) != 0;
-            if iconic || unsafe { IsWindowVisible(self.hwnd) } == 0 {
+            if iconic || IsWindowVisible(self.hwnd) == 0 {
                 ShowWindow(self.hwnd, SW_RESTORE);
             }
             // re-assert topmost and keep it on the virtual screen
-            let (cw, ch) = self.toolbar.window_size();
-            let (style, ex_style) = (
-                GetWindowLongW(self.hwnd, GWL_STYLE) as DWORD,
-                GetWindowLongW(self.hwnd, GWL_EXSTYLE) as DWORD,
-            );
-            let mut want = RECT { left: 0, top: 0, right: cw, bottom: ch };
-            AdjustWindowRectEx(&mut want, style, FALSE, ex_style);
-            let w = want.right - want.left;
-            let h = want.bottom - want.top;
+            let (w, h) = crate::mainwin::toolbar_outer_size(self.hwnd, &self.toolbar);
             let mut wr = RECT::default();
             GetWindowRect(self.hwnd, &mut wr);
             let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
             let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
             let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            let on_screen = wr.left >= vx + 8
-                && wr.top >= vy + 8
-                && wr.right <= vx + vw - 8
-                && wr.bottom <= vy + vh - 8;
+            let on_screen = wr.left >= vx
+                && wr.top >= vy
+                && wr.right <= vx + vw
+                && wr.bottom <= vy + vh;
             if !on_screen {
                 let sw = GetSystemMetrics(SM_CXSCREEN);
                 let sh = GetSystemMetrics(SM_CYSCREEN);
@@ -821,12 +799,6 @@ impl App {
         if iconic || !visible {
             return;
         }
-        // Safety net: repaint on every tick while idle. If the UI thread was
-        // ever stuck inside a modal dialog, the toolbar comes back the moment
-        // the thread is free again instead of staying blank.
-        if self.state == RunState::Idle {
-            self.invalidate();
-        }
         let mut wr = RECT::default();
         unsafe {
             GetWindowRect(self.hwnd, &mut wr);
@@ -835,27 +807,17 @@ impl App {
         let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
         let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
         let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-        let on_screen = wr.left >= vx + 8
-            && wr.top >= vy + 8
-            && wr.right <= vx + vw - 8
-            && wr.bottom <= vy + vh - 8;
+        let on_screen = wr.right > vx + 8
+            && wr.bottom > vy + 8
+            && wr.left < vx + vw - 8
+            && wr.top < vy + vh - 8;
         if !on_screen {
             crate::diag::log(&format!(
                 "watchdog: window off-screen ({},{},{},{}) vs desktop ({},{},{},{}) -> recentering",
                 wr.left, wr.top, wr.right, wr.bottom, vx, vy, vw, vh
             ));
-            let (cw, ch) = self.toolbar.window_size();
-            let (style, ex_style) = unsafe {
-                (
-                    GetWindowLongW(self.hwnd, GWL_STYLE) as DWORD,
-                    GetWindowLongW(self.hwnd, GWL_EXSTYLE) as DWORD,
-                )
-            };
-            let mut want = RECT { left: 0, top: 0, right: cw, bottom: ch };
+            let (w, h) = crate::mainwin::toolbar_outer_size(self.hwnd, &self.toolbar);
             unsafe {
-                AdjustWindowRectEx(&mut want, style, FALSE, ex_style);
-                let w = want.right - want.left;
-                let h = want.bottom - want.top;
                 let screen_w = GetSystemMetrics(SM_CXSCREEN);
                 let screen_h = GetSystemMetrics(SM_CYSCREEN);
                 MoveWindow(self.hwnd, screen_w / 2 - w / 2, screen_h / 2 - h / 2, w, h, TRUE);
@@ -877,6 +839,9 @@ impl App {
     }
 
     pub fn note_activated(&mut self) {
+        if self.embedded.is_some() {
+            return;
+        }
         // any focus back clears "the user minimized it a while ago"
         if let Some(t) = self.deactivated_at {
             if t.elapsed() > Duration::from_secs(3) {
@@ -890,28 +855,71 @@ impl App {
         }
     }
 
-    pub fn invalidate(&mut self) {
+    pub fn invalidate(&self) {
         unsafe {
-            InvalidateRect(self.hwnd, std::ptr::null(), TRUE);
+            InvalidateRect(self.hwnd, std::ptr::null(), FALSE);
         }
     }
 
     pub fn set_hint(&mut self, text: &str) {
-        self.hint = text.to_string();
-        self.invalidate();
-    }
-
-    /// Which toolbar button the given client x hits (parity formula).
-    pub fn button_at(&self, client_x: i32) -> usize {
-        let pad = self.settings.toolbar_padding as i32;
-        let bw = self.toolbar.btn_w as i32;
-        let idx = (client_x - (pad >> 1)) / (pad + bw);
-        idx.clamp(0, 5) as usize
+        if self.hint != text {
+            self.hint = text.to_string();
+            self.invalidate();
+        }
     }
 
     pub fn recording_progress(&self) -> String {
         self.rec.summary()
     }
+}
+
+fn trim_toolbar_stop_key(rec: &mut Recording, hwnd: u32, vk: u32) {
+    let recent = rec.duration_ms.saturating_sub(250);
+    let Some(press) = rec.events.iter().rposition(|event| {
+        event.ty == ty::KEY_DOWN && event.vk() == vk && event.hwnd == hwnd && event.tick >= recent
+    }) else {
+        return;
+    };
+    // The release can arrive before the capture worker acknowledges stop.
+    if let Some(release) = rec.events[press + 1..].iter().position(|event| {
+        event.ty == ty::KEY_UP && event.vk() == vk
+    }) {
+        rec.events.remove(press + 1 + release);
+    }
+    rec.events.remove(press);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_core::event::Event;
+
+    #[test]
+    fn keyboard_toolbar_stop_preserves_earlier_keys_and_unrelated_tail_events() {
+        let enter = 0x0D;
+        let old = Event::key(enter, 0x1C, true, 50, 7);
+        let old_release = Event::key(enter, 0x1C, false, 60, 7);
+        let other_window = Event::key(enter, 0x1C, true, 360, 9);
+        let other_release = Event::key(enter, 0x1C, false, 365, 9);
+        let stop = Event::key(enter, 0x1C, true, 370, 7);
+        let movement = Event::new(ty::MOUSE_MOVE, 1, 2, 375, 7);
+        let release = Event::key(enter, 0x1C, false, 380, 7);
+        let mut rec = Recording::from_events(vec![
+            old, old_release, other_window, other_release, stop, movement, release,
+        ]);
+        rec.duration_ms = 400;
+        trim_toolbar_stop_key(&mut rec, 7, enter);
+        assert_eq!(rec.events, [old, old_release, other_window, other_release, movement]);
+        trim_toolbar_stop_key(&mut rec, 7, enter);
+        assert_eq!(rec.events, [old, old_release, other_window, other_release, movement]);
+    }
+}
+
+fn toolbar_for(settings: &Settings) -> Toolbar {
+    let image = (!settings.toolbar_image.is_empty()).then(|| Path::new(&settings.toolbar_image));
+    let mut toolbar = Toolbar::from_settings(image, settings.toolbar_padding);
+    toolbar.captions = !settings.hide_captions;
+    toolbar
 }
 
 fn ensure_ext(path: PathBuf, ext: &str) -> PathBuf {
@@ -997,14 +1005,6 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn file_name(p: &Path) -> String {
     p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
-}
-
-pub fn get_window_text(hwnd: HWND) -> String {
-    let mut buf = vec![0u16; 256];
-    unsafe {
-        GetWindowTextW(hwnd, buf.as_mut_ptr(), 256);
-    }
-    to_string(&buf)
 }
 
 pub fn set_window_text(hwnd: HWND, text: &str) {

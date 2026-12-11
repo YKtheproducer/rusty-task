@@ -1,33 +1,33 @@
-//! Main window: registration, creation, message loop plumbing, painting.
-
+//! Main window registration, native frame, and toolbar input.
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ptr::{null, null_mut};
 
 use crate::app::*;
 use crate::dialogs;
 use crate::ffi::*;
-use crate::menu::build_context_menu;
-use crate::toolbar::BUTTON_IDS;
+use crate::toolbar::{scale, Interaction, Toolbar, BUTTON_IDS};
 use crate::util::*;
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<usize, App>> = RefCell::new(HashMap::new());
+    static INTERACTION: RefCell<Interaction> = RefCell::new(Interaction::default());
 }
 
-/// Take the app out for the duration of a handler and put it back afterwards.
-/// This matters for modal calls (file dialogs): their re-entrant message pump
-/// delivers WM_TIMER/WM_PAINT to this window while the borrow would otherwise
-/// still be held, which would panic the handler.
+/// Temporarily release the app map before calling code that can open a modal
+/// window and pump messages reentrantly.
 fn with_app<T>(hwnd: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
     let mut app = WINDOWS.with(|w| w.borrow_mut().remove(&(hwnd as usize)))?;
     let out = f(&mut app);
-    WINDOWS.with(|w| {
-        w.borrow_mut().insert(hwnd as usize, app);
-    });
+    if unsafe { IsWindow(hwnd) } != 0 {
+        WINDOWS.with(|w| w.borrow_mut().insert(hwnd as usize, app));
+    }
     Some(out)
 }
 
 pub const CLASS_NAME: &str = "RustyTaskClass";
+const WINDOW_STYLE: DWORD = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+    | WS_THICKFRAME | WS_CLIPCHILDREN;
 
 pub fn register_class() {
     unsafe {
@@ -38,16 +38,63 @@ pub fn register_class() {
             lpfnWndProc: wndproc,
             cbClsExtra: 0,
             cbWndExtra: 0,
-            hInstance: GetModuleHandleW(std::ptr::null()),
-            hIcon: std::ptr::null_mut(),
-            hCursor: std::ptr::null_mut(),
-            hbrBackground: GetStockObject(1) as HBRUSH,
-            lpszMenuName: std::ptr::null(),
+            hInstance: GetModuleHandleW(null()),
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), 32512 as *const u16), // IDC_ARROW
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
             lpszClassName: name.as_ptr(),
-            hIconSm: std::ptr::null_mut(),
+            hIconSm: null_mut(),
         };
         RegisterClassExW(&wc);
     }
+}
+
+fn window_dpi(hwnd: HWND) -> u32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { 96 } else { dpi }
+}
+
+pub(crate) fn toolbar_outer_size(hwnd: HWND, toolbar: &Toolbar) -> (i32, i32) {
+    let (w, h) = toolbar.window_size();
+    let dpi = window_dpi(hwnd);
+    let mut rect = RECT {
+        right: scale(w, dpi),
+        bottom: scale(h, dpi),
+        ..RECT::default()
+    };
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD;
+        AdjustWindowRectExForDpi(&mut rect, style, FALSE, ex_style, dpi);
+    }
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+fn client_rect(hwnd: HWND) -> RECT {
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rect) };
+    rect
+}
+
+fn point_from_message(lp: LPARAM) -> POINT {
+    POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 }
+}
+
+fn hit_button(hwnd: HWND, point: POINT) -> Option<usize> {
+    WINDOWS.with(|windows| {
+        let windows = windows.borrow();
+        let app = windows.get(&(hwnd as usize))?;
+        app.toolbar.layout(client_rect(hwnd), window_dpi(hwnd)).hit(point)
+    })
+}
+
+fn repaint(hwnd: HWND) {
+    unsafe { InvalidateRect(hwnd, null(), FALSE) };
+}
+
+fn invoke_button(hwnd: HWND, index: usize) {
+    with_app(hwnd, |app| app.on_command(BUTTON_IDS[index]));
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -58,48 +105,135 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         match msg {
             0x0001 => {
-                SetTimer(hwnd, TIMER_UI, 50, std::ptr::null());
+                SetTimer(hwnd, TIMER_UI, 50, null());
                 0
             }
+            WM_ERASEBKGND => 1,
             WM_PAINT => {
-                with_app(hwnd, |app| paint(hwnd, app));
+                paint(hwnd);
                 0
             }
             WM_TIMER => {
                 with_app(hwnd, |app| app.on_tick());
                 0
             }
-            WM_LBUTTONDOWN => {
-                let x = (lp & 0xFFFF) as i32;
-                with_app(hwnd, |app| {
-                    let idx = app.button_at(x);
-                    app.on_command(BUTTON_IDS[idx]);
+            WM_MOUSEMOVE => {
+                let hover = hit_button(hwnd, point_from_message(lp));
+                INTERACTION.with(|input| {
+                    let mut input = input.borrow_mut();
+                    if !input.tracking {
+                        let mut event = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as DWORD,
+                            dwFlags: 2, // TME_LEAVE
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        input.tracking = TrackMouseEvent(&mut event) != 0;
+                    }
+                    if input.hover != hover {
+                        input.hover = hover;
+                        repaint(hwnd);
+                    }
                 });
                 0
+            }
+            WM_MOUSELEAVE => {
+                INTERACTION.with(|input| {
+                    let mut input = input.borrow_mut();
+                    input.tracking = false;
+                    if input.hover.take().is_some() {
+                        repaint(hwnd);
+                    }
+                });
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let mut point = point_from_message(lp);
+                let hit = hit_button(hwnd, point);
+                INTERACTION.with(|input| {
+                    let mut input = input.borrow_mut();
+                    input.focus = None;
+                    input.hover = hit;
+                    input.pressed = hit;
+                });
+                repaint(hwnd);
+                if hit.is_some() {
+                    SetCapture(hwnd);
+                } else if ClientToScreen(hwnd, &mut point) != 0 {
+                    let coordinates = (point.x as u16 as usize) | ((point.y as u16 as usize) << 16);
+                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, coordinates as LPARAM);
+                }
+                0
+            }
+            WM_LBUTTONUP => {
+                let hit = hit_button(hwnd, point_from_message(lp));
+                let pressed = INTERACTION.with(|input| {
+                    let mut input = input.borrow_mut();
+                    input.hover = hit;
+                    input.pressed.take()
+                });
+                if let Some(index) = pressed {
+                    ReleaseCapture();
+                    repaint(hwnd);
+                    if hit == Some(index) {
+                        invoke_button(hwnd, index);
+                    }
+                }
+                0
+            }
+            WM_CAPTURECHANGED => {
+                if INTERACTION.with(|input| input.borrow_mut().pressed.take().is_some()) {
+                    repaint(hwnd);
+                }
+                0
+            }
+            WM_KILLFOCUS => {
+                if INTERACTION.with(|input| input.borrow_mut().focus.take().is_some()) {
+                    repaint(hwnd);
+                }
+                0
+            }
+            WM_KEYDOWN => {
+                if matches!(wp, 0x09 | 0x25 | 0x27) { // Tab, Left, Right
+                    let reverse = wp == 0x25 || (wp == 0x09 && static_key_down(0x10));
+                    INTERACTION.with(|input| {
+                        let mut input = input.borrow_mut();
+                        let count = BUTTON_IDS.len();
+                        input.focus = Some(if reverse {
+                            input.focus.map_or(count - 1, |i| (i + count - 1) % count)
+                        } else {
+                            input.focus.map_or(0, |i| (i + 1) % count)
+                        });
+                    });
+                    repaint(hwnd);
+                    return 0;
+                }
+                if matches!(wp, 0x0D | 0x20) && lp & (1 << 30) == 0 { // Enter, Space
+                    if let Some(index) = INTERACTION.with(|input| input.borrow().focus) {
+                        if BUTTON_IDS[index] == CMD_RECORD {
+                            with_app(hwnd, |app| app.toggle_record_from_key(wp as u32));
+                        } else {
+                            invoke_button(hwnd, index);
+                        }
+                        return 0;
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_RBUTTONUP => {
-                with_app(hwnd, |app| {
-                    let menu = build_context_menu(app);
-                    let mut pt = POINT { x: 0, y: 0 };
-                    GetCursorPos(&mut pt);
-                    TrackPopupMenu(menu, TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, std::ptr::null());
-                    DestroyMenu(menu);
-                });
+                with_app(hwnd, |app| app.show_menu());
                 0
             }
-            0x0112 => {
-                // WM_SYSCOMMAND: remember a user-initiated minimize
-                let cmd = (wp & 0xFFF0) as usize;
+            0x0112 => { // WM_SYSCOMMAND
+                let cmd = wp & 0xFFF0;
                 if cmd == 0xF020 {
                     with_app(hwnd, |app| app.on_sys_command(cmd));
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
-            0x0006 => {
-                // WM_ACTIVATE: focus in/out bookkeeping
-                let active = (wp & 0xFFFF) as u16 != 0;
+            0x0006 => { // WM_ACTIVATE
                 with_app(hwnd, |app| {
-                    if active {
+                    if wp & 0xFFFF != 0 {
                         app.note_activated();
                     } else {
                         app.note_deactivated();
@@ -107,155 +241,107 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
-            0x0005 => {
-                // WM_SIZE: restoring clears "user minimized"
-                let kind = (wp & 0xFFFF) as usize;
-                with_app(hwnd, |app| {
-                    if kind == 0 || kind == 2 {
-                        app.note_activated();
-                    }
-                });
-                DefWindowProcW(hwnd, msg, wp, lp)
+            0x0005 => { // WM_SIZE
+                repaint(hwnd);
+                0
             }
-            0x0004 => {
-                // WM_SIZING: don't let the window collapse below the toolbar
-                with_app(hwnd, |app| {
-                    let (cw, ch) = app.toolbar.window_size();
-                    let (style, ex) = unsafe {
-                        (
-                            GetWindowLongW(hwnd, GWL_STYLE) as DWORD,
-                            GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD,
-                        )
-                    };
-                    let mut want = RECT { left: 0, top: 0, right: cw, bottom: ch };
-                    unsafe {
-                        AdjustWindowRectEx(&mut want, style, FALSE, ex);
-                    }
-                    let min_w = want.right - want.left;
-                    let min_h = want.bottom - want.top;
-                    let rp = lp as *mut RECT;
-                    if !rp.is_null() {
-                        unsafe {
-                            let r = &mut *rp;
-                            if r.right - r.left < min_w {
-                                r.right = r.left + min_w;
-                            }
-                            if r.bottom - r.top < min_h {
-                                r.bottom = r.top + min_h;
-                            }
-                        }
-                    }
-                });
-                1
+            WM_GETMINMAXINFO => {
+                let result = DefWindowProcW(hwnd, msg, wp, lp);
+                if let Some(bounds) = (lp as *mut MINMAXINFO).as_mut() {
+                    with_app(hwnd, |app| {
+                        let (w, h) = toolbar_outer_size(hwnd, &app.toolbar);
+                        bounds.ptMinTrackSize.x = w;
+                        bounds.ptMinTrackSize.y = h;
+                        bounds.ptMaxTrackSize.y = h;
+                    });
+                }
+                result
+            }
+            WM_DPICHANGED => {
+                if let Some(rect) = (lp as *const RECT).as_ref() {
+                    SetWindowPos(hwnd, null_mut(), rect.left, rect.top, rect.right - rect.left,
+                        rect.bottom - rect.top, SWP_NOZORDER);
+                }
+                repaint(hwnd);
+                0
             }
             WM_COMMAND => {
-                let id = wp & 0xFFFF;
-                with_app(hwnd, |app| app.dispatch_command(id));
+                with_app(hwnd, |app| app.on_command(wp & 0xFFFF));
                 0
             }
             WM_CLOSE => {
-                crate::diag::log("WM_CLOSE received");
-                if let Some(mut app) = WINDOWS.with(|w| w.borrow_mut().remove(&(hwnd as usize))) {
+                let app = WINDOWS.with(|w| w.borrow_mut().remove(&(hwnd as usize)));
+                if let Some(mut app) = app {
+                    if IsIconic(hwnd) == 0 {
+                        let mut rect = RECT::default();
+                        if GetWindowRect(hwnd, &mut rect) != 0 {
+                            app.settings.window_x = rect.left;
+                            app.settings.window_y = rect.top;
+                        }
+                    }
                     app.save_settings();
                     app.shutdown_workers();
                 }
-                let r = DestroyWindow(hwnd);
-                if r == 0 {
-                    DefWindowProcW(hwnd, msg, wp, lp)
-                } else {
-                    0
-                }
+                DestroyWindow(hwnd);
+                0
             }
             WM_DESTROY => {
-                crate::diag::log("WM_DESTROY: exiting message loop");
                 KillTimer(hwnd, TIMER_UI);
-                WINDOWS.with(|w| {
-                    w.borrow_mut().remove(&(hwnd as usize));
-                });
+                WINDOWS.with(|w| w.borrow_mut().remove(&(hwnd as usize)));
+                INTERACTION.with(|input| *input.borrow_mut() = Interaction::default());
                 PostQuitMessage(0);
                 0
             }
-            _ => DefWindowProcW(hwnd, msg, wp, lp),
+            _ => DefWindowProcW(hwnd, msg, wp, lp)
         }
     }
 }
 
-/// Create the main window and register its `App` state.
 pub fn create_window(app_settings_loader: impl FnOnce(HWND) -> App, embedded: bool) -> Option<HWND> {
     unsafe {
         let name = wide(CLASS_NAME);
         let title = wide("Rusty Task");
-        // no WS_EX_TOOLWINDOW here: tool windows are excluded from Alt+Tab and
-        // the taskbar, which is exactly why the toolbar used to vanish when
-        // the user pressed Alt+Tab.
-        let ex_style = 0;
-        // resizable: WS_THICKFRAME lets the user size the toolbar by hand
-        let style = WS_POPUP
-            | WS_BORDER
-            | WS_DLGFRAME
-            | WS_SYSMENU
-            | WS_THICKFRAME
-            | WS_CLIPSIBLINGS
-            | WS_CLIPCHILDREN;
-
         let hwnd = CreateWindowExW(
-            ex_style,
-            name.as_ptr(),
-            title.as_ptr(),
-            style,
-            100,
-            100,
-            300,
-            90,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            GetModuleHandleW(std::ptr::null()),
-            std::ptr::null(),
+            0, name.as_ptr(), title.as_ptr(), WINDOW_STYLE, 100, 100, 360, 120,
+            null_mut(), null_mut(), GetModuleHandleW(null()), null(),
         );
         if hwnd.is_null() {
             return None;
         }
         let mut app = app_settings_loader(hwnd);
-        let (cw, ch) = app.toolbar.window_size();
-        // the window frame eats most of the height: expand the client rect
-        let mut want = RECT {
-            left: 0,
-            top: 0,
-            right: cw,
-            bottom: ch,
-        };
-        AdjustWindowRectEx(&mut want, style, FALSE, ex_style);
-        let w = want.right - want.left;
-        let h = want.bottom - want.top;
-        // default position: centered on the primary screen (the original's rule)
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+
+        // Apply Windows 11 frame colors/corners. Older Windows versions keep
+        // their native caption when an attribute is unsupported.
+        let frame = [(33, 2), (34, rgb(216, 224, 235)), (35, rgb(246, 248, 252)), (36, rgb(43, 56, 75))];
+        for (attribute, value) in frame {
+            DwmSetWindowAttribute(hwnd, attribute, (&value as *const DWORD).cast(), 4);
+        }
         let mut x = app.settings.window_x;
         let mut y = app.settings.window_y;
-        if x == i32::MIN || y == i32::MIN || x > screen_w || y > screen_h {
-            x = screen_w / 2 - w / 2;
-            y = screen_h / 2 - h / 2;
+        let saved = x != i32::MIN && y != i32::MIN
+            && !MonitorFromPoint(POINT { x, y }, 0).is_null();
+        if saved {
+            // Move first so the sizing calculation uses the restored monitor's DPI.
+            SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        }
+        let (width, height) = toolbar_outer_size(hwnd, &app.toolbar);
+        if !saved {
+            x = (GetSystemMetrics(SM_CXSCREEN) - width) / 2;
+            y = (GetSystemMetrics(SM_CYSCREEN) - height) / 2;
         }
         app.settings.window_x = x;
         app.settings.window_y = y;
-        if app.settings.topmost {
-            crate::diag::log("create_window: applying topmost from settings");
-            crate::app::apply_topmost(hwnd, true);
-            let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-            crate::diag::log(&format!("create_window: exstyle after topmost = {:#x}", ex));
-        } else {
-            crate::diag::log("create_window: settings.topmost is false");
-        }
-        WINDOWS.with(|ws| {
-            ws.borrow_mut().insert(hwnd as usize, app);
-        });
-        MoveWindow(hwnd, x, y, w, h, TRUE);
-        if embedded {
-            ShowWindow(hwnd, SW_HIDE);
-        } else {
+        let topmost = app.settings.topmost;
+        WINDOWS.with(|windows| windows.borrow_mut().insert(hwnd as usize, app));
+
+        MoveWindow(hwnd, x, y, width, height, FALSE);
+        // Avoid showing an embedded player even briefly when applying z-order.
+        if !embedded {
+            SetWindowPos(hwnd, if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
         }
-        UpdateWindow(hwnd);
         Some(hwnd)
     }
 }
@@ -263,9 +349,9 @@ pub fn create_window(app_settings_loader: impl FnOnce(HWND) -> App, embedded: bo
 /// Load a recording requested on the command line.
 pub fn load_request(hwnd: HWND, path: &std::path::Path) {
     with_app(hwnd, |app| {
-        if let Err(e) = app.load_recording_file(path) {
-            if !e.contains("cancelled") && e != "Nothing Recorded" {
-                dialogs::error(app.hwnd, &e, app.topmost());
+        if let Err(error) = app.load_recording_file(path) {
+            if !error.contains("cancelled") && error != "Nothing Recorded" {
+                dialogs::error(app.hwnd, &error, app.topmost());
             }
         }
         app.update_title();
@@ -273,205 +359,64 @@ pub fn load_request(hwnd: HWND, path: &std::path::Path) {
 }
 
 /// Dispatch a command id as if the user clicked the toolbar button.
-pub fn dispatch(hwnd: HWND, cmd: usize) {
-    with_app(hwnd, |app| app.on_command(cmd));
+pub fn dispatch(hwnd: HWND, command: usize) {
+    with_app(hwnd, |app| app.on_command(command));
 }
 
 /// Load an embedded recording (compiled-exe mode) into the app.
 pub fn load_embedded(hwnd: HWND, payload: &rusty_core::compile::CompiledPayload) {
     with_app(hwnd, |app| {
         match rusty_core::event::events_from_bytes(&payload.events) {
-            Ok(ev) if !ev.is_empty() => {
-                let mut rec = rusty_core::recording::Recording::from_events(ev);
-                rec.title = "embedded".to_string();
-                app.rec = rec;
+            Ok(events) if !events.is_empty() => {
+                let mut recording = rusty_core::recording::Recording::from_events(events);
+                recording.title = "embedded".to_string();
+                app.rec = recording;
                 app.set_hint("Playing embedded recording");
             }
-            _ => {
-                app.set_hint("Embedded recording is damaged");
-            }
+            _ => app.set_hint("Embedded recording is damaged"),
         }
         app.update_title();
     });
 }
 
-unsafe fn paint(hwnd: HWND, app: &mut App) {
+unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
-    if !hdc.is_null() {
-        draw_toolbar(hdc, app);
-        if app.toolbar.captions {
-            draw_caption_strip(hdc, app);
-        }
+    let dc = BeginPaint(hwnd, &mut ps);
+    if !dc.is_null() {
+        WINDOWS.with(|windows| {
+            let windows = windows.borrow();
+            let Some(app) = windows.get(&(hwnd as usize)) else { return };
+            let client = client_rect(hwnd);
+            if client.right <= 0 || client.bottom <= 0 {
+                return;
+            }
+            let dpi = window_dpi(hwnd);
+            let input = INTERACTION.with(|input| *input.borrow());
+            let active = match app.state {
+                RunState::Idle => None,
+                RunState::Recording => Some(2),
+                RunState::Playing => Some(3),
+            };
+            let buffer = CreateCompatibleDC(dc);
+            if !buffer.is_null() {
+                let bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
+                if !bitmap.is_null() {
+                    let previous = SelectObject(buffer, bitmap);
+                    app.toolbar.draw(buffer, client, dpi, input, active, &app.hint);
+                    BitBlt(dc, 0, 0, client.right, client.bottom, buffer, 0, 0, 0x00CC0020);
+                    SelectObject(buffer, previous);
+                    DeleteObject(bitmap);
+                    DeleteDC(buffer);
+                    return;
+                }
+                DeleteDC(buffer);
+            }
+            app.toolbar.draw(dc, client, dpi, input, active, &app.hint);
+        });
     }
     EndPaint(hwnd, &ps);
 }
 
-unsafe fn draw_toolbar(hdc: HDC, app: &mut App) {
-    let recording = app.state == RunState::Recording;
-    let playing = app.state == RunState::Playing;
-
-    if let Some(bmp) = app.toolbar.custom {
-        let src = CreateCompatibleDC(hdc);
-        let old = SelectObject(src, bmp);
-        for i in 0..6 {
-            let r = app.toolbar.button_rect(i);
-            let cell_x = app.toolbar.cell_x(i, recording);
-            BitBlt(hdc, r.left, r.top, app.toolbar.btn_w, app.toolbar.img_h, src, cell_x, 0, 0x00CC0020);
-        }
-        SelectObject(src, old);
-        DeleteDC(src);
-        return;
-    }
-
-    // built-in strip: classic light-gray toolbar buttons with vector icons
-    // and small captions (the default GUI font cannot render glyph symbols,
-    // so the icons are drawn with GDI primitives instead)
-    const CAPTIONS: [&str; 6] = ["Aç", "Kaydet", "Kayıt", "Oynat", "Exe", "Menü"];
-    for i in 0..6 {
-        let r = app.toolbar.button_rect(i);
-        let active = (i == 2 && recording) || (i == 3 && playing);
-        let face = if active { rgb(0xE8, 0xB4, 0xB0) } else { rgb(0xF2, 0xF3, 0xF5) };
-        let border = if active { rgb(0xB0, 0x3A, 0x32) } else { rgb(0x8A, 0x90, 0x99) };
-        let br = CreateSolidBrush(face);
-        let bo = CreateSolidBrush(border);
-        let saved_br = SelectObject(hdc, br as HGDIOBJ);
-        let saved_bo = SelectObject(hdc, bo as HGDIOBJ);
-        FillRect(hdc, &r, bo);
-        let inner = RECT {
-            left: r.left + 1,
-            top: r.top + 1,
-            right: r.right - 1,
-            bottom: r.bottom - 1,
-        };
-        FillRect(hdc, &inner, br);
-
-        // icon area: top part of the button
-        let cx = (r.left + r.right) / 2;
-        let iy = r.top + 15;
-        match i {
-            0 => {
-                // folder
-                let f = RECT { left: cx - 9, top: iy - 5, right: cx + 9, bottom: iy + 8 };
-                FillRect(hdc, &f, bo);
-                let tab = RECT { left: cx - 9, top: iy - 8, right: cx - 3, bottom: iy - 4 };
-                FillRect(hdc, &tab, bo);
-            }
-            1 => {
-                // floppy disk
-                let d = RECT { left: cx - 8, top: iy - 9, right: cx + 8, bottom: iy + 9 };
-                FillRect(hdc, &d, bo);
-                let label = RECT { left: cx - 5, top: iy - 9, right: cx + 1, bottom: iy - 2 };
-                FillRect(hdc, &label, br);
-                let slot = RECT { left: cx + 2, top: iy + 1, right: cx + 5, bottom: iy + 5 };
-                FillRect(hdc, &slot, br);
-            }
-            2 => {
-                // record circle
-                let c = RECT { left: cx - 9, top: iy - 9, right: cx + 9, bottom: iy + 9 };
-                let rec_brush = CreateSolidBrush(if recording { rgb(0x3A, 0x3A, 0x3A) } else { rgb(0xC8, 0x28, 0x28) });
-                let ring = SelectObject(hdc, rec_brush as HGDIOBJ);
-                Ellipse(hdc, c.left, c.top, c.right, c.bottom);
-                SelectObject(hdc, ring);
-                DeleteObject(rec_brush);
-                if recording {
-                    let s = RECT { left: cx - 4, top: iy - 4, right: cx + 4, bottom: iy + 4 };
-                    let sb = CreateSolidBrush(rgb(0xF2, 0xF3, 0xF5));
-                    let olds = SelectObject(hdc, sb as HGDIOBJ);
-                    FillRect(hdc, &s, sb);
-                    SelectObject(hdc, olds);
-                    DeleteObject(sb);
-                }
-            }
-            3 => {
-                // play triangle
-                let pts = [
-                    POINT { x: cx - 7, y: iy - 8 },
-                    POINT { x: cx + 9, y: iy },
-                    POINT { x: cx - 7, y: iy + 8 },
-                ];
-                let tb = CreateSolidBrush(if playing { rgb(0x3A, 0x3A, 0x3A) } else { rgb(0x2E, 0x7D, 0x32) });
-                let oldt = SelectObject(hdc, tb as HGDIOBJ);
-                Polygon(hdc, pts.as_ptr(), 3);
-                SelectObject(hdc, oldt);
-                DeleteObject(tb);
-            }
-            4 => {
-                // compile: box with an up arrow
-                let b = RECT { left: cx - 9, top: iy - 3, right: cx + 9, bottom: iy + 9 };
-                FillRect(hdc, &b, bo);
-                let shaft = RECT { left: cx - 1, top: iy - 8, right: cx + 1, bottom: iy };
-                FillRect(hdc, &shaft, bo);
-                let head = [
-                    POINT { x: cx - 5, y: iy - 6 },
-                    POINT { x: cx + 5, y: iy - 6 },
-                    POINT { x: cx, y: iy - 10 },
-                ];
-                let hb = CreateSolidBrush(rgb(0x8A, 0x90, 0x99));
-                let oldh = SelectObject(hdc, hb as HGDIOBJ);
-                Polygon(hdc, head.as_ptr(), 3);
-                SelectObject(hdc, oldh);
-                DeleteObject(hb);
-            }
-            _ => {
-                // menu: three bars
-                for k in 0..3 {
-                    let bar = RECT {
-                        left: cx - 9,
-                        top: iy - 8 + k * 6,
-                        right: cx + 9,
-                        bottom: iy - 5 + k * 6,
-                    };
-                    FillRect(hdc, &bar, bo);
-                }
-            }
-        }
-
-        // caption under the icon
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, rgb(0x2A, 0x2E, 0x33));
-        let text = wide(CAPTIONS[i]);
-        let mut rc = RECT {
-            left: r.left,
-            top: r.bottom - 15,
-            right: r.right,
-            bottom: r.bottom,
-        };
-        DrawTextW(hdc, text.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        SelectObject(hdc, saved_bo);
-        SelectObject(hdc, saved_br);
-        DeleteObject(bo);
-        DeleteObject(br);
-    }
-}
-
-unsafe fn draw_caption_strip(hdc: HDC, app: &App) {
-    let mut rc = RECT::default();
-    GetClientRect(app.hwnd, &mut rc);
-    // the hint strip lives BELOW the toolbar strip, not over it
-    let strip_top = app.toolbar.pad as i32 + app.toolbar.img_h + 2;
-    if strip_top >= rc.bottom {
-        return;
-    }
-    let strip = RECT {
-        left: rc.left + 2,
-        top: strip_top,
-        right: rc.right - 2,
-        bottom: rc.bottom - 1,
-    };
-    let bg = CreateSolidBrush(rgb(0x24, 0x28, 0x2E));
-    FillRect(hdc, &strip, bg);
-    DeleteObject(bg);
-    let text = wide(&app.hint);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, rgb(0xD8, 0xDE, 0xE6));
-    let mut r2 = strip;
-    r2.left += 6;
-    DrawTextW(hdc, text.as_ptr(), -1, &mut r2, DT_VCENTER | DT_SINGLELINE);
-}
-
-/// Window title used by diagnostics.
 pub fn app_label() -> &'static str {
     "Rusty Task (Rust port)"
 }

@@ -43,10 +43,14 @@ Build with the stable Rust MSVC toolchain. Cargo fetches the locked crate
 dependencies for the first build. The Windows executable links the VC++
 runtime statically and embeds the common-controls manifest.
 
-- The window opens centered; a single window with the 6-button toolbar:
-  **Open**, **Save**, **Record** (red circle), **Play** (green triangle),
-  **Exe**, **Menu** — as compact as TinyTask.
-- A strip at the bottom shows short hints ("Recording…", "20 events", …).
+- The compact window has a native Windows frame and six toolbar actions.
+  **Open**, **Save**, **Record**, **Play**, **Exe**, and **Menu**. During recording
+  or playback, the active button becomes **Stop** (labeled **Durdur**).
+- Drag the title bar to move the window. Use **Tab** or the left and right arrow keys to
+  select an action and **Enter** or **Space** to activate it. Right-click
+  opens the same menu as the **Menu** button.
+- The optional status strip shows recording and playback feedback. The window
+  remembers its last position and honors the saved custom toolbar bitmap.
 - Default hotkeys: **Ctrl+Shift+Alt+R** start/stop recording,
   **Ctrl+Shift+Alt+P** start/stop playback (configurable in the INI).
 - **PAUSE** or **ScrollLock** stops a playback.

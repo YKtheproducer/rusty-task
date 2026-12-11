@@ -105,7 +105,7 @@ pub fn build_context_menu(app: &mut App) -> HMENU {
     let hint = wide(match app.state {
             RunState::Recording => "Recording…",
             RunState::Playing => "Playing…",
-            RunState::Idle if app.rec.is_empty() => "Nothing Recorded — press the blue button",
+            RunState::Idle if app.rec.is_empty() => "Nothing Recorded — press Record",
             RunState::Idle => "Ready",
         });
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
